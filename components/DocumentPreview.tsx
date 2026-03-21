@@ -43,12 +43,25 @@ function StreamingPreview({ content }: { content: string }) {
             while (i < lines.length) {
               const trimmed = lines[i].trim();
 
-              // Lọc bỏ bảng viền ASCII (┌─┐│└─┘━═) và dòng đồng ý/chỉnh sửa liên quan
-              if (/^[┌┐└┘│─━═╔╗╚╝║]+$/.test(trimmed) || /^[│║]\s/.test(trimmed)) {
+              // Lọc bỏ bảng viền ASCII (┌─┐│└─┘━═) và đường kẻ trang trí dài
+              if (/^[┌┐└┘│─━═╔╗╚╝║\s]+$/.test(trimmed) && trimmed.length >= 3) {
                 // Detect nếu là hộp thoại đồng ý dàn ý
                 if (trimmed.includes('Đồng ý') || trimmed.includes('Chỉnh sửa') || trimmed.includes('CHỈNH SỬA')) {
                   hasOutlineConfirmation = true;
                 }
+                i++;
+                continue;
+              }
+              // Lọc dòng hộp thoại có nội dung (│ text │)
+              if (/^[│║]/.test(trimmed) && /[│║]$/.test(trimmed)) {
+                if (trimmed.includes('Đồng ý') || trimmed.includes('Chỉnh sửa') || trimmed.includes('CHỈNH SỬA')) {
+                  hasOutlineConfirmation = true;
+                }
+                i++;
+                continue;
+              }
+              // Lọc đường kẻ trang trí dài (━━━━, ─────, ═════)
+              if (/^[━─═]{5,}/.test(trimmed)) {
                 i++;
                 continue;
               }
@@ -161,7 +174,22 @@ function StreamingPreview({ content }: { content: string }) {
 function formatContent(text: string): string {
   if (!text) return text;
 
-  const lines = text.split('\n');
+  // Lọc bỏ đường kẻ trang trí dài và bảng viền ASCII trước khi format
+  let cleanedText = text;
+  // Đường kẻ trang trí (━━━, ─────, ═════)
+  cleanedText = cleanedText.replace(/^[━─═]{5,}\s*$/gm, '');
+  // Hộp thoại viền (┌─┐ ... └─┘)
+  cleanedText = cleanedText.replace(/┌[─]+┐[\s\S]*?└[─]+┘/g, '');
+  // Dòng viền đơn lẻ
+  cleanedText = cleanedText.replace(/^[┌┐└┘│─━═╔╗╚╝║\s]+$/gm, '');
+  // Xác nhận / hộp thoại đồng ý
+  cleanedText = cleanedText.replace(/^[^\n]*✅\s*Đồng ý[^\n]*$/gm, '');
+  cleanedText = cleanedText.replace(/^[^\n]*✏️\s*Bạn có thể[^\n]*$/gm, '');
+  cleanedText = cleanedText.replace(/^[^\n]*tiếp bằng nút\s*"Chỉnh sửa"[^\n]*$/gm, '');
+  // Dọn khoảng trắng thừa
+  cleanedText = cleanedText.replace(/\n{3,}/g, '\n\n');
+
+  const lines = cleanedText.split('\n');
   const processedLines: string[] = [];
   let inTable = false;
 
