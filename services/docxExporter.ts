@@ -52,6 +52,95 @@ interface ExportUserInfo {
   fieldOfApplication: string;
 }
 
+/**
+ * Lọc bỏ các lệnh điều hướng và hướng dẫn của AI khỏi nội dung xuất Word.
+ * Tham khảo từ SKKNPROTHT2025-main/services/docxExporter.ts
+ */
+function cleanMarkdownForExport(markdown: string): string {
+  if (!markdown) return markdown;
+
+  let cleaned = markdown;
+
+  // 0. Sanitize HTML tags từ AI output
+  cleaned = cleaned.replace(/<br\s*\/?>/gi, '\n');
+  cleaned = cleaned.replace(/<\/?(p|div|span|b|i|em|strong|u|s|del|ins|mark|sub|sup|small|big|center|blockquote|pre|code|h[1-6])(\s[^>]*)?>/gi, '');
+
+  // 1. Hộp thoại viền (┌─┐ ... └─┘) - xóa toàn bộ block
+  cleaned = cleaned.replace(/┌[─]+┐[\s\S]*?└[─]+┘/g, '');
+
+  // 2. Block MENU NAVIGATION - xóa từ 📱 MENU đến hết các dòng Bước liền kề
+  cleaned = cleaned.replace(/📱\s*\**\s*MENU\s+NAVIGATION\s*\**[^\n]*(?:\n[^\n]*(?:Bước|•|\-|\*|\s*$)[^\n]*)*/g, '');
+
+  // 3. Dòng trạng thái Bước - bắt BẤT KỲ dòng nào chứa "Bước X:" kèm trạng thái
+  cleaned = cleaned.replace(/^[^\n]*Bước\s+\d+[^\n]*(?:Đang thực hiện|Chờ lệnh|Đợi lệnh|CHỜ LỆNH|ĐANG THỰC HIỆN|Hoàn thành|🔵)[^\n]*$/gm, '');
+
+  // 3b. Dòng sót chứa trạng thái bước bị tách dòng
+  cleaned = cleaned.replace(/^[^\n]*\(Đang thực hiện[^)]*\)[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*\((?:Chờ|Chờ lệnh|Đợi lệnh|Hoàn thành)\)[^\n]*$/gm, '');
+
+  // 4. Câu hỏi xác nhận / đề nghị tiếp tục từ AI (mọi dòng chứa ❓)
+  cleaned = cleaned.replace(/^[^\n]*❓[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*Bạn đã sẵn sàng để tôi[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*Bạn muốn tôi tiếp tục[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*Bạn có muốn tôi[^\n]*$/gm, '');
+
+  // 5. Dòng "Lệnh tiếp theo của bạn:"
+  cleaned = cleaned.replace(/\*{0,2}Lệnh tiếp theo của bạn:?\*{0,2}[\s\S]*?(?=\n\n[A-ZĐ0-9#📋]|$)/gm, '');
+
+  // 6. Xác nhận / hộp thoại đồng ý
+  cleaned = cleaned.replace(/^[^\n]*✅\s*Đồng ý[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*✏️\s*Bạn có thể[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*\*\*Nếu bạn đồng ý[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*tiếp bằng nút\s*"Chỉnh sửa"[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*nút\s*"Chỉnh sửa"[^\n]*$/gm, '');
+
+  // 7. Kết thúc giải pháp và hướng dẫn copy
+  cleaned = cleaned.replace(/✅\s*KẾT THÚC GIẢI PHÁP[^\n]*/gm, '');
+  cleaned = cleaned.replace(/📋\s*HƯỚNG DẪN COPY[\s\S]*?(?:font chữ.*?cỡ chữ\)?|$)/g, '');
+
+  // 8. Đường kẻ trang trí dài (━━━, ───, ═══)
+  cleaned = cleaned.replace(/^[━─═]{5,}\s*$/gm, '');
+
+  // 9. Dấu phân cách ---
+  cleaned = cleaned.replace(/^\s*---\s*$/gm, '');
+
+  // 10. Lệnh prompt sót "BẮT ĐẦU phản hồi bằng MENU NAVIGATION"
+  cleaned = cleaned.replace(/^[^\n]*BẮT ĐẦU phản hồi bằng MENU NAVIGATION[^\n]*$/gm, '');
+
+  // 11. Emoji rác đơn lẻ đầu dòng
+  cleaned = cleaned.replace(/^\s*[📱🔵]\s*$/gm, '');
+
+  // 12. Các pattern AI phổ biến khác đứng riêng một dòng
+  cleaned = cleaned.replace(/^[^\n]*(?:Tôi sẽ tiếp tục|Tôi sẽ triển khai tiếp)[^\n]*$/gm, '');
+
+  // 13. Metadata phụ lục batch
+  cleaned = cleaned.replace(/[📋📎]\s*BƯỚC\s+\d+\s*:\s*[^\n]*[\s\S]*?(?=##?\s*PHỤ LỤC\s+\d+|$)/gi, '');
+
+  // 14. Dòng separator giữa các batch
+  cleaned = cleaned.replace(/^[^\n]*---\s*HẾT PHẦN\s+\d+\/\d+[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*TIẾP TỤC PHẦN\s+\d+[^\n]*$/gm, '');
+
+  // 15. Dòng "HOÀN THÀNH TẠO TÀI LIỆU PHỤ LỤC"
+  cleaned = cleaned.replace(/^[^\n]*✅\s*HOÀN THÀNH TẠO TÀI LIỆU PHỤ LỤC[^\n]*$/gm, '');
+
+  // 16. Dòng metadata batch đơn lẻ
+  cleaned = cleaned.replace(/^[^\n]*📎\s*(?:NHIỆM VỤ|TIẾP TỤC TẠO PHỤ LỤC)[^\n]*$/gm, '');
+
+  // 17. Dòng "Dựa trên DANH SÁCH PHỤ LỤC đã liệt kê..."
+  cleaned = cleaned.replace(/^Dựa trên (?:DANH SÁCH PHỤ LỤC|NỘI DUNG SKKN)[^\n]*$/gm, '');
+
+  // 18. Dòng "Danh sách này bao gồm..." (metadata phân tích)
+  cleaned = cleaned.replace(/^Danh sách này bao gồm[^\n]*$/gm, '');
+
+  // 19. Emoji trang trí đơn lẻ đầu dòng kèm text metadata
+  cleaned = cleaned.replace(/^[^\n]*[📎⚠️]\s*(?:QUAN TRỌNG|LƯU Ý|CHỈ VIẾT)[^\n]*$/gm, '');
+
+  // 20. Dọn dẹp khoảng trắng thừa: 3+ dòng trống → 2 dòng trống
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+
+  return cleaned;
+}
+
 const FONT = 'Times New Roman';
 const SIZE_14 = 28; // 14pt
 const SIZE_13 = 26; // 13pt
@@ -501,8 +590,10 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
  * Xuất SKKN sang file .docx theo đúng mẫu BẢN MÔ TẢ SÁNG KIẾN
  */
 export async function exportSKKNToDocx(markdown: string, userInfo: ExportUserInfo, filename: string): Promise<void> {
+  // Lọc bỏ lệnh AI trước khi xử lý
+  let cleanedMarkdown = cleanMarkdownForExport(markdown);
   // Lọc bỏ Phần I từ markdown (đã tự động tạo từ userInfo)
-  let cleanedMarkdown = markdown.replace(/#+\s*(I\.\s*THÔNG TIN CHUNG|PHẦN\s*I|I\.\s*Thông tin chung)[\s\S]*?(?=##?\s*(II\.|PHẦN\s*II|II\.\s*Mô tả))/i, '');
+  cleanedMarkdown = cleanedMarkdown.replace(/#+\s*(I\.\s*THÔNG TIN CHUNG|PHẦN\s*I|I\.\s*Thông tin chung)[\s\S]*?(?=##?\s*(II\.|PHẦN\s*II|II\.\s*Mô tả))/i, '');
   // Chuẩn hóa viết hoa/thường tiếng Việt
   cleanedMarkdown = fixVietnameseCapitalization(cleanedMarkdown);
 
@@ -585,7 +676,9 @@ export async function exportSKKNToDocx(markdown: string, userInfo: ExportUserInf
  * Xuất Markdown sang file .docx (backward compatible - dùng cho phụ lục)
  */
 export async function exportMarkdownToDocx(markdown: string, filename: string): Promise<void> {
-  const elements = parseMarkdown(markdown);
+  // Lọc bỏ lệnh AI trước khi xử lý
+  const cleanedMarkdown = cleanMarkdownForExport(markdown);
+  const elements = parseMarkdown(cleanedMarkdown);
   const numberingConfig: any[] = [];
   const children = elementsToDocxChildren(elements, numberingConfig);
 

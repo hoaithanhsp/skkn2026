@@ -661,12 +661,9 @@ ${userInfo.solutionCount > 0 ? `✓ PHẦN III.1 PHẢI CÓ ĐÚNG ${userInfo.so
 
 ${getPageLimitPrompt()}
 
-Kết thúc phần dàn ý, hiển thị hộp thoại:
-┌─────────────────────────────────┐
-│ ✅ Đồng ý dàn ý này ?            │
-│ ✏️ Bạn có thể CHỈNH SỬA trực   │
-│    tiếp bằng nút "Chỉnh sửa"    │
-└─────────────────────────────────┘
+Kết thúc phần dàn ý, viết thêm dòng:
+✅ Đồng ý dàn ý này?
+✏️ Bạn có thể chỉnh sửa trực tiếp bằng nút "Chỉnh sửa" phía trên.
 `;
 
       let generatedText = "";
@@ -722,12 +719,9 @@ Kết thúc phần dàn ý, hiển thị hộp thoại:
       Hãy viết lại TOÀN BỘ Dàn ý chi tiết mới đã được cập nhật theo yêu cầu trên. 
       Vẫn đảm bảo cấu trúc chuẩn Bản mô tả sáng kiến (I, II, III.1-III.4).
       
-      Kết thúc phần dàn ý, hiển thị hộp thoại:
-      ┌─────────────────────────────────┐
-      │ ✅ Đồng ý dàn ý này ?            │
-      │ ✏️ Bạn có thể CHỈNH SỬA trực   │
-      │    tiếp bằng nút "Chỉnh sửa"    │
-      └─────────────────────────────────┘
+      Kết thúc phần dàn ý, viết thêm dòng:
+      ✅ Đồng ý dàn ý này?
+      ✏️ Bạn có thể chỉnh sửa trực tiếp bằng nút "Chỉnh sửa" phía trên.
 `;
 
       let generatedText = "";

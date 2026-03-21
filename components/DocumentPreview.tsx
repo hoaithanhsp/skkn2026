@@ -38,9 +38,31 @@ function StreamingPreview({ content }: { content: string }) {
             const lines = visibleContent.split('\n');
             const elements: React.ReactNode[] = [];
             let i = 0;
+            let hasOutlineConfirmation = false;
 
             while (i < lines.length) {
               const trimmed = lines[i].trim();
+
+              // Lọc bỏ bảng viền ASCII (┌─┐│└─┘━═) và dòng đồng ý/chỉnh sửa liên quan
+              if (/^[┌┐└┘│─━═╔╗╚╝║]+$/.test(trimmed) || /^[│║]\s/.test(trimmed)) {
+                // Detect nếu là hộp thoại đồng ý dàn ý
+                if (trimmed.includes('Đồng ý') || trimmed.includes('Chỉnh sửa') || trimmed.includes('CHỈNH SỬA')) {
+                  hasOutlineConfirmation = true;
+                }
+                i++;
+                continue;
+              }
+              // Lọc dòng text đồng ý / chỉnh sửa đứng riêng
+              if (/^\s*[✅✏️]\s*(Đồng ý dàn ý|Bạn có thể\s*CHỈNH SỬA|Bạn có thể chỉnh sửa)/i.test(trimmed)) {
+                hasOutlineConfirmation = true;
+                i++;
+                continue;
+              }
+              if (/tiếp bằng nút\s*"Chỉnh sửa"/i.test(trimmed) || /nút\s*"Chỉnh sửa"/i.test(trimmed)) {
+                hasOutlineConfirmation = true;
+                i++;
+                continue;
+              }
 
               // Nhóm các dòng bảng liên tiếp → render HTML table
               if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
@@ -97,6 +119,28 @@ function StreamingPreview({ content }: { content: string }) {
               elements.push(<p key={i} className="my-0.5">{trimmed}</p>);
               i++;
             }
+
+            // Render card đồng ý dàn ý đẹp thay cho bảng viền ASCII
+            if (hasOutlineConfirmation || visibleContent.includes('Đồng ý dàn ý')) {
+              elements.push(
+                <div key="outline-confirm-card" className="mt-6 mx-auto max-w-lg">
+                  <div className="bg-gradient-to-r from-emerald-50 to-sky-50 border-2 border-emerald-200 rounded-xl p-5 shadow-sm">
+                    <div className="flex items-center gap-3 mb-3">
+                      <span className="text-2xl">✅</span>
+                      <span className="font-bold text-emerald-800 text-lg">Đồng ý dàn ý này?</span>
+                    </div>
+                    <p className="text-gray-600 text-sm leading-relaxed">
+                      ✏️ Bạn có thể <strong className="text-sky-700">chỉnh sửa trực tiếp</strong> bằng nút{' '}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-sky-100 text-sky-700 rounded font-semibold text-xs">
+                        ✏️ Chỉnh sửa dàn ý
+                      </span>{' '}
+                      ở phía trên, hoặc nhập yêu cầu để AI viết lại ở panel bên trái.
+                    </p>
+                  </div>
+                </div>
+              );
+            }
+
             return elements;
           })()}
         </div>
@@ -256,35 +300,36 @@ export const DocumentPreview: React.FC<Props> = ({ content, onUpdate, isEditable
             {isStreaming && <span className="text-green-600 animate-pulse text-xs ml-2">● Đang viết</span>}
           </span>
         </div>
-
-        {isEditable && !isStreaming && (
-          <div className="flex gap-2">
-            {isEditing ? (
-              <>
-                <button
-                  onClick={handleCancel}
-                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-300 rounded hover:bg-gray-50 transition-colors"
-                >
-                  <X size={14} /> Hủy
-                </button>
-                <button
-                  onClick={handleSave}
-                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-green-600 border border-transparent rounded hover:bg-green-700 transition-colors shadow-sm"
-                >
-                  <Save size={14} /> Lưu thay đổi
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={toggleEdit}
-                className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-sky-700 bg-sky-50 border border-sky-200 rounded hover:bg-sky-100 transition-colors"
-              >
-                <Edit size={14} /> Chỉnh sửa
-              </button>
-            )}
-          </div>
-        )}
       </div>
+
+      {/* Nút Chỉnh sửa - chính giữa, nổi bật, không bị che */}
+      {isEditable && !isStreaming && (
+        <div className="flex justify-center py-2 bg-sky-50/80 border-b border-sky-100 z-20">
+          {isEditing ? (
+            <div className="flex gap-3">
+              <button
+                onClick={handleCancel}
+                className="flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors shadow-sm"
+              >
+                <X size={15} /> Hủy
+              </button>
+              <button
+                onClick={handleSave}
+                className="flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-green-600 border border-transparent rounded-lg hover:bg-green-700 transition-colors shadow-md"
+              >
+                <Save size={15} /> Lưu thay đổi
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={toggleEdit}
+              className="flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-sky-700 bg-white border-2 border-sky-300 rounded-lg hover:bg-sky-100 hover:border-sky-400 transition-all shadow-sm"
+            >
+              <Edit size={15} /> ✏️ Chỉnh sửa dàn ý
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Content Area */}
       <div className="flex-1 overflow-hidden relative">
