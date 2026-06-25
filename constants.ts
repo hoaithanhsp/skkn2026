@@ -1,28 +1,38 @@
 
 
-export const MODEL_NAME = 'gemini-3-flash-preview';
+export const MODEL_NAME = 'gemini-3.5-flash';
 
 // Thứ tự fallback: nếu model đang chọn lỗi, tự động thử các model khác theo thứ tự này
 export const FALLBACK_MODELS = [
+    'gemini-3.5-flash',
     'gemini-3-flash-preview',
-    'gemini-3-pro-preview',
-    'gemini-2.5-flash'
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-3.1-pro-preview'
 ];
 
 // Thông tin hiển thị cho các model AI
 export const MODEL_INFO: Record<string, { name: string; description: string; isDefault?: boolean }> = {
-    'gemini-3-flash-preview': {
-        name: 'Gemini 3 Flash',
-        description: 'Nhanh, hiệu quả cho tác vụ thông thường',
+    'gemini-3.5-flash': {
+        name: 'Gemini 3.5 Flash',
+        description: 'Ổn định, mạnh và tối ưu cho tác vụ dài',
         isDefault: true
     },
-    'gemini-3-pro-preview': {
-        name: 'Gemini 3 Pro',
-        description: 'Mạnh mẽ, phù hợp tác vụ phức tạp'
+    'gemini-3-flash-preview': {
+        name: 'Gemini 3 Flash',
+        description: 'Preview, hiệu quả cho tác vụ đa phương thức'
+    },
+    'gemini-3.1-flash-lite': {
+        name: 'Gemini 3.1 Flash-Lite',
+        description: 'Ổn định, nhẹ và tiết kiệm chi phí'
     },
     'gemini-2.5-flash': {
         name: 'Gemini 2.5 Flash',
         description: 'Ổn định, tốc độ cao'
+    },
+    'gemini-3.1-pro-preview': {
+        name: 'Gemini 3.1 Pro Preview',
+        description: 'Mạnh mẽ cho phân tích phức tạp'
     }
 };
 

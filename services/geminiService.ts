@@ -6,31 +6,50 @@ import { TitleAnalysisResult } from '../types';
 // Hàm phân tích và trả về thông báo lỗi thân thiện
 export const parseApiError = (error: any): string => {
   const errorMessage = error?.message || error?.toString() || '';
-  const errorString = JSON.stringify(error);
+  const errorString = JSON.stringify(error) || '';
+  const normalizedMessage = errorMessage.toLowerCase();
+  const normalizedErrorString = errorString.toLowerCase();
 
   // Kiểm tra lỗi quota exceeded (429)
   if (errorString.includes('429') ||
-    errorMessage.includes('quota') ||
+    normalizedErrorString.includes('resource_exhausted') ||
+    normalizedMessage.includes('quota') ||
     errorMessage.includes('RESOURCE_EXHAUSTED') ||
-    errorMessage.includes('exceeded')) {
+    normalizedMessage.includes('exceeded')) {
     return 'QUOTA_EXCEEDED';
   }
 
+  // Kiểm tra lỗi model/service quá tải tạm thời (503)
+  if (errorString.includes('503') ||
+    normalizedMessage.includes('unavailable') ||
+    normalizedErrorString.includes('unavailable') ||
+    normalizedMessage.includes('high demand') ||
+    normalizedErrorString.includes('high demand') ||
+    normalizedMessage.includes('overloaded') ||
+    normalizedErrorString.includes('overloaded') ||
+    normalizedMessage.includes('service unavailable') ||
+    normalizedMessage.includes('try again later')) {
+    return 'MODEL_OVERLOADED';
+  }
+
   // Kiểm tra lỗi rate limit
-  if (errorMessage.includes('rate') || errorMessage.includes('limit')) {
+  if (normalizedMessage.includes('rate') || normalizedMessage.includes('limit')) {
     return 'RATE_LIMIT';
   }
 
   // Kiểm tra lỗi API key không hợp lệ
   if (errorMessage.includes('API_KEY_INVALID') ||
     errorMessage.includes('401') ||
-    errorMessage.includes('unauthorized') ||
+    errorString.includes('403') ||
+    normalizedErrorString.includes('api_key_invalid') ||
+    normalizedErrorString.includes('permission_denied') ||
+    normalizedMessage.includes('unauthorized') ||
     errorMessage.includes('PERMISSION_DENIED')) {
     return 'INVALID_API_KEY';
   }
 
   // Kiểm tra lỗi timeout
-  if (errorMessage.includes('Hết thời gian') || errorMessage.includes('timeout') || errorMessage.includes('TIMEOUT')) {
+  if (errorMessage.includes('Hết thời gian') || normalizedMessage.includes('timeout')) {
     return 'TIMEOUT';
   }
 
@@ -40,9 +59,9 @@ export const parseApiError = (error: any): string => {
   }
 
   // Kiểm tra lỗi kết nối
-  if (errorMessage.includes('network') ||
-    errorMessage.includes('fetch') ||
-    errorMessage.includes('connection')) {
+  if (normalizedMessage.includes('network') ||
+    normalizedMessage.includes('fetch') ||
+    normalizedMessage.includes('connection')) {
     return 'NETWORK_ERROR';
   }
 
@@ -75,6 +94,18 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
         suggestions: [
           '⏳ Đợi 30-60 giây rồi thử lại',
           '🔄 Không bấm nút nhiều lần liên tiếp'
+        ]
+      };
+
+    case 'MODEL_OVERLOADED':
+      return {
+        type: 'model_overloaded',
+        title: '⚠️ Model Gemini đang quá tải',
+        message: 'Model Google Gemini đang quá tải tạm thời. Đây là lỗi khả dụng dịch vụ hoặc model, không phải lỗi API Key.',
+        suggestions: [
+          '🔄 Thử lại sau ít phút',
+          '⚡ Chọn model nhẹ hơn như Gemini 3.1 Flash-Lite hoặc Gemini 2.5 Flash',
+          '🔑 Giữ nguyên API Key hiện tại; chỉ đổi key nếu có lỗi quota hoặc key không hợp lệ'
         ]
       };
 
@@ -182,15 +213,17 @@ const createChatSession = (model: string) => {
 };
 
 // Sắp xếp models với model được chọn đầu tiên
-const getOrderedModels = (): string[] => {
-  if (!currentSelectedModel || !FALLBACK_MODELS.includes(currentSelectedModel)) {
+const getOrderedModels = (selectedModel?: string | null): string[] => {
+  const preferredModel = selectedModel || currentSelectedModel;
+
+  if (!preferredModel || !FALLBACK_MODELS.includes(preferredModel)) {
     return FALLBACK_MODELS;
   }
 
   // Đưa model được chọn lên đầu, giữ nguyên thứ tự các model còn lại
-  const orderedModels = [currentSelectedModel];
+  const orderedModels = [preferredModel];
   for (const model of FALLBACK_MODELS) {
-    if (model !== currentSelectedModel) {
+    if (model !== preferredModel) {
       orderedModels.push(model);
     }
   }
@@ -199,6 +232,49 @@ const getOrderedModels = (): string[] => {
 
 // Timeout mặc định cho mỗi request (120 giây - đủ dài cho SKKN generation)
 const DEFAULT_STREAM_TIMEOUT = 120_000;
+
+const generateContentWithModelFallback = async ({
+  apiKey,
+  selectedModel,
+  contents,
+  config,
+  logLabel = 'generateContent'
+}: {
+  apiKey: string;
+  selectedModel?: string;
+  contents: any;
+  config?: any;
+  logLabel?: string;
+}) => {
+  const ai = new GoogleGenAI({ apiKey });
+  const modelsToTry = getOrderedModels(selectedModel);
+  let lastError: any = null;
+
+  console.log(`🚀 ${logLabel}: sẽ thử ${modelsToTry.length} model theo thứ tự: ${modelsToTry.join(' → ')}`);
+
+  for (const model of modelsToTry) {
+    try {
+      console.log(`🤖 ${logLabel}: đang thử model ${model}`);
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        ...(config ? { config } : {})
+      });
+      console.log(`✅ ${logLabel}: thành công với model ${model}`);
+      return response;
+    } catch (error: any) {
+      lastError = error;
+      const errorType = parseApiError(error);
+      console.warn(`⚠️ ${logLabel}: model ${model} lỗi ${errorType}`, error?.message || error);
+
+      if (errorType === 'INVALID_API_KEY' || errorType === 'ABORTED') {
+        break;
+      }
+    }
+  }
+
+  throw lastError || new Error('Tất cả model Gemini đều thất bại. Vui lòng thử lại sau.');
+};
 
 export const sendMessageStream = async (
   message: string,
@@ -225,6 +301,8 @@ export const sendMessageStream = async (
 
   // Thử lần lượt các model theo thứ tự fallback
   for (const model of modelsToTry) {
+    let hasEmittedChunks = false;
+
     // Kiểm tra abort trước mỗi lần thử model
     if (externalSignal?.aborted) {
       throw new DOMException("Đã hủy bỏ quá trình.", "AbortError");
@@ -280,6 +358,7 @@ export const sendMessageStream = async (
           if (chunk.text) {
             onChunk(chunk.text);
             fullResponse += chunk.text;
+            hasEmittedChunks = true;
             // Reset timeout mỗi khi nhận chunk (vì stream đang hoạt động)
             if (timeoutId) {
               clearTimeout(timeoutId);
@@ -313,7 +392,17 @@ export const sendMessageStream = async (
       lastError = error;
 
       const errorType = parseApiError(error);
+
+      if (hasEmittedChunks) {
+        console.warn(`⚠️ Model ${model} đã trả một phần nội dung trước khi lỗi; không tự fallback để tránh trộn nội dung.`);
+        throw error;
+      }
+
       console.log(`⏭️ Lỗi ${errorType}, thử model tiếp theo...`);
+
+      if (errorType === 'INVALID_API_KEY') {
+        break;
+      }
 
       // Tiếp tục thử model tiếp theo
       continue;
@@ -332,8 +421,6 @@ export const analyzeDocumentForSKKN = async (
   documentType: 'reference' | 'template',
   selectedModel?: string
 ): Promise<string> => {
-  const ai = new GoogleGenAI({ apiKey });
-
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = documentContent.substring(0, 20000);
 
@@ -396,12 +483,12 @@ Hãy phân tích và trả về kết quả theo format sau:
 
 ⚠️ Lưu ý: Trả lời ngắn gọn, súc tích, tập trung vào thông tin cần thiết nhất.`;
 
-  const model = selectedModel || FALLBACK_MODELS[0];
-
   try {
-    const response = await ai.models.generateContent({
-      model: model,
-      contents: prompt
+    const response = await generateContentWithModelFallback({
+      apiKey,
+      selectedModel,
+      contents: prompt,
+      logLabel: 'analyzeDocumentForSKKN'
     });
 
     return response.text || 'Không thể phân tích tài liệu. Vui lòng thử lại.';
@@ -425,8 +512,6 @@ export const extractSKKNStructure = async (
   templateContent: string,
   selectedModel?: string
 ): Promise<SKKNSection[]> => {
-  const ai = new GoogleGenAI({ apiKey });
-
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = templateContent.substring(0, 25000);
 
@@ -462,12 +547,12 @@ QUY TẮC QUAN TRỌNG:
 
 BẮT ĐẦU JSON NGAY:`;
 
-  const model = selectedModel || FALLBACK_MODELS[0];
-
   try {
-    const response = await ai.models.generateContent({
-      model: model,
-      contents: prompt
+    const response = await generateContentWithModelFallback({
+      apiKey,
+      selectedModel,
+      contents: prompt,
+      logLabel: 'extractSKKNStructure'
     });
 
     const responseText = response.text || '[]';
@@ -512,8 +597,6 @@ export const analyzeTitleSKKN = async (
   level?: string,
   selectedModel?: string
 ): Promise<TitleAnalysisResult> => {
-  const ai = new GoogleGenAI({ apiKey });
-
   const prompt = `Bạn là chuyên gia phân tích tên đề tài Sáng kiến kinh nghiệm (SKKN) với 20 năm kinh nghiệm.
 
 ## THÔNG TIN ĐỀ TÀI CẦN PHÂN TÍCH:
@@ -637,12 +720,12 @@ TRẢ VỀ JSON (KHÔNG có markdown code block, CHỈ JSON thuần):
 
 BẮT ĐẦU JSON NGAY:`;
 
-  const model = selectedModel || FALLBACK_MODELS[0];
-
   try {
-    const response = await ai.models.generateContent({
-      model: model,
-      contents: prompt
+    const response = await generateContentWithModelFallback({
+      apiKey,
+      selectedModel,
+      contents: prompt,
+      logLabel: 'analyzeTitleSKKN'
     });
 
     const responseText = response.text || '{}';

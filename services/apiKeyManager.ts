@@ -2,6 +2,8 @@
  * API Key Manager - Quản lý nhiều API key với cơ chế xoay vòng
  */
 
+import { isValidGoogleAiApiKey, maskGoogleAiApiKey } from './googleAiApiKey';
+
 // Trạng thái của một API key
 export type ApiKeyStatus = 'active' | 'error' | 'cooldown';
 
@@ -40,7 +42,7 @@ const getEnvKeys = (): { key: string; name: string }[] => {
     return envKeys
         .split(',')
         .map((k: string) => k.trim())
-        .filter((k: string) => k.length > 0)
+        .filter((k: string) => isValidGoogleAiApiKey(k))
         .map((k: string, i: number) => ({ key: k, name: `Key ${i + 1}` }));
 };
 
@@ -186,9 +188,9 @@ class ApiKeyManager {
             return { success: false, message: 'Key này đã tồn tại' };
         }
 
-        // Validate format cơ bản
-        if (!trimmedKey || trimmedKey.length < 10) {
-            return { success: false, message: 'Key không hợp lệ' };
+        // Validate Google AI API key format (legacy AIzaSy and newer AQ keys)
+        if (!isValidGoogleAiApiKey(trimmedKey)) {
+            return { success: false, message: 'Key không hợp lệ. Key phải bắt đầu bằng "AIzaSy..." hoặc "AQ..."' };
         }
 
         const newKey: ApiKeyInfo = {
@@ -264,6 +266,17 @@ class ApiKeyManager {
         }
 
         keyInfo.lastError = errorType;
+
+        if (errorType === 'MODEL_OVERLOADED') {
+            this.saveToStorage();
+            console.log(`⚠️ Model Gemini đang quá tải tạm thời; key ${this.maskKey(key)} vẫn được giữ active`);
+            return {
+                success: false,
+                hasMoreKeys: this.hasAvailableKeys(),
+                message: 'Model Gemini đang quá tải tạm thời; API key vẫn hoạt động.'
+            };
+        }
+
         keyInfo.errorCount++;
 
         // Với lỗi QUOTA_EXCEEDED hoặc RATE_LIMIT: đưa vào cooldown NGAY LẬP TỨC và xoay key
@@ -391,8 +404,7 @@ class ApiKeyManager {
      * Ẩn bớt ký tự của key để hiển thị
      */
     maskKey(key: string): string {
-        if (!key || key.length < 8) return '***';
-        return key.substring(0, 4) + '...' + key.substring(key.length - 4);
+        return maskGoogleAiApiKey(key);
     }
 
     /**
