@@ -1,6 +1,6 @@
 
 import { GoogleGenAI, Chat } from "@google/genai";
-import { SYSTEM_INSTRUCTION, FALLBACK_MODELS } from "../constants";
+import { SYSTEM_INSTRUCTION, FALLBACK_MODELS, AiProvider, AGENT_PLATFORM_MODELS } from "../constants";
 import { TitleAnalysisResult } from '../types';
 
 // Hàm phân tích và trả về thông báo lỗi thân thiện
@@ -173,11 +173,21 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
 let chatSession: Chat | null = null;
 let currentApiKey: string | null = null;
 let currentSelectedModel: string | null = null;
+let currentProvider: AiProvider = 'gemini';
+
+const createGoogleAiClient = (apiKey: string, provider: AiProvider = 'gemini') => {
+  const config: any = { apiKey };
+  if (provider === 'agent-platform') {
+    config.vertexai = true;
+  }
+  return new GoogleGenAI(config);
+};
 let history: any[] = []; // Store history to restore when switching models
 
-export const initializeGeminiChat = (apiKey: string, selectedModel?: string) => {
+export const initializeGeminiChat = (apiKey: string, selectedModel?: string, provider: AiProvider = 'gemini') => {
   currentApiKey = apiKey;
   currentSelectedModel = selectedModel || FALLBACK_MODELS[0];
+  currentProvider = provider;
   chatSession = null;
   history = []; // Reset history on new initialization
 };
@@ -192,37 +202,17 @@ export const setChatHistory = (savedHistory: any[]) => {
   history = savedHistory || [];
 };
 
-const createChatSession = (model: string) => {
-  if (!currentApiKey) throw new Error("API Key not found");
-
-  const ai = new GoogleGenAI({ apiKey: currentApiKey });
-
-  return ai.chats.create({
-    model: model,
-    config: {
-      systemInstruction: SYSTEM_INSTRUCTION,
-      temperature: 0.85,
-      topK: 64,
-      topP: 0.92,
-      maxOutputTokens: 65536,
-      thinkingConfig: { thinkingBudget: 2048 },
-      tools: [{ googleSearch: {} }]
-    },
-    history: history
-  });
-};
-
 // Sắp xếp models với model được chọn đầu tiên
-const getOrderedModels = (selectedModel?: string | null): string[] => {
+const getOrderedModels = (selectedModel?: string | null, provider: AiProvider = currentProvider): string[] => {
   const preferredModel = selectedModel || currentSelectedModel;
+  const fallbacks = provider === 'agent-platform' ? AGENT_PLATFORM_MODELS : FALLBACK_MODELS;
 
-  if (!preferredModel || !FALLBACK_MODELS.includes(preferredModel)) {
-    return FALLBACK_MODELS;
+  if (!preferredModel || !(fallbacks as readonly string[]).includes(preferredModel)) {
+    return [...fallbacks];
   }
 
-  // Đưa model được chọn lên đầu, giữ nguyên thứ tự các model còn lại
   const orderedModels = [preferredModel];
-  for (const model of FALLBACK_MODELS) {
+  for (const model of fallbacks) {
     if (model !== preferredModel) {
       orderedModels.push(model);
     }
@@ -236,18 +226,20 @@ const DEFAULT_STREAM_TIMEOUT = 120_000;
 const generateContentWithModelFallback = async ({
   apiKey,
   selectedModel,
+  provider = 'gemini',
   contents,
   config,
   logLabel = 'generateContent'
 }: {
   apiKey: string;
   selectedModel?: string;
+  provider?: AiProvider;
   contents: any;
   config?: any;
   logLabel?: string;
 }) => {
-  const ai = new GoogleGenAI({ apiKey });
-  const modelsToTry = getOrderedModels(selectedModel);
+  const ai = createGoogleAiClient(apiKey, provider);
+  const modelsToTry = getOrderedModels(selectedModel, provider);
   let lastError: any = null;
 
   console.log(`🚀 ${logLabel}: sẽ thử ${modelsToTry.length} model theo thứ tự: ${modelsToTry.join(' → ')}`);
@@ -312,7 +304,7 @@ export const sendMessageStream = async (
       console.log(`🤖 Đang thử model: ${model}`);
 
       // Tạo session với model hiện tại
-      const ai = new GoogleGenAI({ apiKey: currentApiKey });
+      const ai = createGoogleAiClient(currentApiKey, currentProvider);
       chatSession = ai.chats.create({
         model: model,
         config: {
@@ -419,7 +411,8 @@ export const analyzeDocumentForSKKN = async (
   apiKey: string,
   documentContent: string,
   documentType: 'reference' | 'template',
-  selectedModel?: string
+  selectedModel?: string,
+  provider: AiProvider = 'gemini'
 ): Promise<string> => {
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = documentContent.substring(0, 20000);
@@ -487,6 +480,7 @@ Hãy phân tích và trả về kết quả theo format sau:
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
+      provider,
       contents: prompt,
       logLabel: 'analyzeDocumentForSKKN'
     });
@@ -510,7 +504,8 @@ interface SKKNSection {
 export const extractSKKNStructure = async (
   apiKey: string,
   templateContent: string,
-  selectedModel?: string
+  selectedModel?: string,
+  provider: AiProvider = 'gemini'
 ): Promise<SKKNSection[]> => {
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = templateContent.substring(0, 25000);
@@ -551,6 +546,7 @@ BẮT ĐẦU JSON NGAY:`;
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
+      provider,
       contents: prompt,
       logLabel: 'extractSKKNStructure'
     });
@@ -595,7 +591,8 @@ export const analyzeTitleSKKN = async (
   title: string,
   subject?: string,
   level?: string,
-  selectedModel?: string
+  selectedModel?: string,
+  provider: AiProvider = 'gemini'
 ): Promise<TitleAnalysisResult> => {
   const prompt = `Bạn là chuyên gia phân tích tên đề tài Sáng kiến kinh nghiệm (SKKN) với 20 năm kinh nghiệm.
 
@@ -724,6 +721,7 @@ BẮT ĐẦU JSON NGAY:`;
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
+      provider,
       contents: prompt,
       logLabel: 'analyzeTitleSKKN'
     });

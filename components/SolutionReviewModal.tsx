@@ -109,7 +109,7 @@ export const SolutionReviewModal: React.FC<SolutionReviewModalProps> = ({
     // Simple markdown to HTML for preview
     const renderMarkdown = (text: string) => {
         // Basic markdown rendering
-        let html = text
+        const html = text
             .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
             .replace(/\*(.*?)\*/g, '<em>$1</em>')
             .replace(/^### (.*$)/gim, '<h3 class="text-lg font-bold mt-4 mb-2 text-sky-800">$1</h3>')

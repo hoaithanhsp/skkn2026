@@ -31,7 +31,7 @@ function processLine(line: string): string {
     // Giữ lại indentation
     const indentMatch = line.match(/^(\s+)/);
     const indent = indentMatch ? indentMatch[1] : '';
-    let content = line.trim();
+    const content = line.trim();
 
     // Nếu dòng bắt đầu bằng # (Markdown heading) → giữ nguyên
     if (/^#{1,6}\s/.test(content)) return line;

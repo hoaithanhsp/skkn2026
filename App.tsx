@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { UserInfo, GenerationStep, GenerationState, SKKNTemplate } from './types';
-import { STEPS_INFO, SECTION_III_1_PROMPT, FALLBACK_MODELS, HIGHER_ED_LEVELS, HIGHER_ED_SYSTEM_INSTRUCTION } from './constants';
+import { STEPS_INFO, SECTION_III_1_PROMPT, FALLBACK_MODELS, HIGHER_ED_LEVELS, HIGHER_ED_SYSTEM_INSTRUCTION, AiProvider } from './constants';
 import { initializeGeminiChat, sendMessageStream, getFriendlyErrorMessage, parseApiError, getChatHistory, setChatHistory } from './services/geminiService';
-import { apiKeyManager } from './services/apiKeyManager';
+import { apiKeyManager, agentPlatformApiKeyManager } from './services/apiKeyManager';
 import { SKKNForm } from './components/SKKNForm';
 import { DocumentPreview } from './components/DocumentPreview';
 import { Button } from './components/Button';
@@ -73,6 +73,7 @@ const App: React.FC = () => {
   const [apiKey, setApiKey] = useState('');
   const [showApiModal, setShowApiModal] = useState(false);
   const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
+  const [currentProvider, setCurrentProvider] = useState<AiProvider>('gemini');
 
   // Check LocalStorage on Mount
   useEffect(() => {
@@ -89,11 +90,11 @@ const App: React.FC = () => {
       setApiKey(savedKey);
     } else {
       // Thử lấy key từ biến môi trường (.env)
-      const envKeys = (import.meta.env.VITE_GEMINI_API_KEYS || '').split(',').map((k: string) => k.trim()).filter((k: string) => k.length > 0);
+      const envKeys = (import.meta.env[envVarName] || '').split(',').map((k: string) => k.trim()).filter((k: string) => k.length > 0);
       if (envKeys.length > 0) {
         const firstEnvKey = envKeys[0];
         setApiKey(firstEnvKey);
-        localStorage.setItem('gemini_api_key', firstEnvKey);
+        localStorage.setItem(storageKey, firstEnvKey);
         console.log('🔑 Tự động sử dụng API key từ biến môi trường');
       } else {
         // Không có key nào → hiển thị modal bắt buộc nhập
@@ -541,7 +542,7 @@ ${structureText}
       return;
     }
 
-    initializeGeminiChat(apiKey, selectedModel);
+    initializeGeminiChat(apiKey, selectedModel, currentProvider);
 
     setState(prev => ({
       ...prev,
@@ -563,7 +564,7 @@ ${structureText}
       setState(prev => ({ ...prev, step: GenerationStep.OUTLINE, isStreaming: true, error: null }));
 
       const controller = createAbortController();
-      initializeGeminiChat(apiKey, selectedModel);
+      initializeGeminiChat(apiKey, selectedModel, currentProvider);
 
       const isHigherEd = HIGHER_ED_LEVELS.includes(userInfo.level);
 
@@ -689,12 +690,12 @@ Kết thúc phần dàn ý, viết thêm dòng:
     } catch (error: any) {
       const errorType = parseApiError(error);
       if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
-        const rotation = apiKeyManager.markKeyError(apiKey, errorType);
+        const rotation = currentProvider === 'agent-platform' ? agentPlatformApiKeyManager.markKeyError(apiKey, errorType) : apiKeyManager.markKeyError(apiKey, errorType);
         if (rotation.success && rotation.newKey) {
           console.log(`🔄 Tự động xoay key: ${rotation.message}`);
           setApiKey(rotation.newKey);
           localStorage.setItem('gemini_api_key', rotation.newKey);
-          initializeGeminiChat(rotation.newKey, selectedModel);
+          initializeGeminiChat(rotation.newKey, selectedModel, currentProvider);
           setState(prev => ({ ...prev, isStreaming: false, error: null }));
           setTimeout(() => startGeneration(), 500);
           return;
@@ -1122,7 +1123,7 @@ Chúc mừng bạn đã hoàn thành bản mô tả sáng kiến!`,
           console.log(`🔄 Tự động xoay key: ${rotation.message}`);
           setApiKey(rotation.newKey);
           localStorage.setItem('gemini_api_key', rotation.newKey);
-          initializeGeminiChat(rotation.newKey, selectedModel);
+          initializeGeminiChat(rotation.newKey, selectedModel, currentProvider);
           setState(prev => ({ ...prev, isStreaming: false, error: null }));
           setTimeout(() => generateNextSection(), 500);
           return;

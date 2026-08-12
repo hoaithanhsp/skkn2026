@@ -216,7 +216,7 @@ function formatContent(text: string): string {
     }
   }
 
-  let formatted = processedLines.join('\n');
+  const formatted = processedLines.join('\n');
 
   const segments: { isTable: boolean; content: string }[] = [];
   const tablePattern = /((?:^[ \t]*\|.*\|[ \t]*$[\r\n]*)+)/gm;

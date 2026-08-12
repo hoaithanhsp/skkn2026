@@ -1,19 +1,20 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Button } from './Button';
-import { Key, X, Zap, Cpu, Sparkles, ExternalLink } from 'lucide-react';
-import { FALLBACK_MODELS, MODEL_INFO } from '../constants';
+import { Key, X, Zap, Cpu, Sparkles, ExternalLink, Cloud, Server } from 'lucide-react';
+import { FALLBACK_MODELS, AGENT_PLATFORM_MODELS, MODEL_INFO, AiProvider } from '../constants';
 import { isValidGoogleAiApiKey, maskGoogleAiApiKey } from '../services/googleAiApiKey';
 
 interface ApiKeyModalProps {
     isOpen: boolean;
-    onSave: (key: string, selectedModel: string) => void;
+    onSave: (key: string, selectedModel: string, provider: AiProvider) => void;
     onClose: () => void;
     isDismissible?: boolean;
 }
 
 // Đọc API keys từ biến môi trường
-const getEnvApiKeys = (): string[] => {
-    const envKeys = import.meta.env.VITE_GEMINI_API_KEYS || '';
+const getEnvApiKeys = (provider: AiProvider): string[] => {
+    const envVarName = provider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS';
+    const envKeys = import.meta.env[envVarName] || '';
     if (!envKeys) return [];
     return envKeys
         .split(',')
@@ -28,26 +29,34 @@ const ModelIcon: React.FC<{ modelId: string }> = ({ modelId }) => {
 };
 
 export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClose, isDismissible = true }) => {
+    const [provider, setProvider] = useState<AiProvider>('gemini');
     const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
     const [apiKey, setApiKey] = useState('');
     const [error, setError] = useState('');
 
-    // Lấy danh sách key từ env (chỉ tính 1 lần)
-    const envKeys = useMemo(() => getEnvApiKeys(), []);
+    // Lấy danh sách key từ env cho provider hiện tại
+    const envKeys = useMemo(() => getEnvApiKeys(provider), [provider]);
     const hasEnvKeys = envKeys.length > 0;
 
-    // Load từ localStorage khi modal mở
+    const availableModels = provider === 'gemini' ? FALLBACK_MODELS : AGENT_PLATFORM_MODELS;
+    const storageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
+
+    // Load từ localStorage khi modal mở hoặc đổi provider
     useEffect(() => {
         if (isOpen) {
-            const savedKey = localStorage.getItem('gemini_api_key') || '';
+            const savedKey = localStorage.getItem(storageKey) || '';
             const savedModel = localStorage.getItem('selected_model');
 
             setApiKey(savedKey);
-            if (savedModel && FALLBACK_MODELS.includes(savedModel)) {
+            
+            // Chỉ set savedModel nếu nó thuộc provider hiện tại
+            if (savedModel && availableModels.includes(savedModel as any)) {
                 setSelectedModel(savedModel);
+            } else {
+                setSelectedModel(availableModels[0]);
             }
         }
-    }, [isOpen]);
+    }, [isOpen, provider]);
 
     const handleSave = () => {
         const trimmedKey = apiKey.trim();
@@ -59,7 +68,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
         }
 
         if (!keyToSave) {
-            setError('Vui lòng nhập API Key hoặc cấu hình VITE_GEMINI_API_KEYS trong file .env');
+            setError(`Vui lòng nhập API Key hoặc cấu hình ${provider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS'} trong file .env`);
             return;
         }
 
@@ -69,11 +78,12 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
         }
 
         // Lưu vào localStorage
-        localStorage.setItem('gemini_api_key', keyToSave);
+        localStorage.setItem(storageKey, keyToSave);
         localStorage.setItem('selected_model', selectedModel);
+        localStorage.setItem('ai_provider', provider); // Lưu provider đã chọn
 
         setError('');
-        onSave(keyToSave, selectedModel);
+        onSave(keyToSave, selectedModel, provider);
     };
 
     if (!isOpen) return null;
@@ -92,43 +102,84 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                         </button>
                     )}
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 mb-4">
                         <div className="p-3 bg-sky-100 rounded-lg">
                             <Key className="w-6 h-6 text-sky-600" />
                         </div>
                         <div>
                             <h2 className="text-xl font-bold text-gray-900">Thiết lập Model & API Key</h2>
-                            <p className="text-sm text-gray-500">Kết nối với Google Gemini AI</p>
+                            <p className="text-sm text-gray-500">Kết nối với AI Services</p>
                         </div>
                     </div>
                 </div>
 
                 {/* Body - Scrollable */}
                 <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                    
+                    {/* Provider Selection */}
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-3">
+                            Chọn dịch vụ AI
+                        </label>
+                        <div className="grid grid-cols-2 gap-3">
+                            <button
+                                onClick={() => { setProvider('gemini'); setError(''); }}
+                                className={`relative flex items-center gap-3 p-4 rounded-xl border-2 transition-all text-left ${provider === 'gemini'
+                                    ? 'border-sky-500 bg-sky-50 shadow-sm'
+                                    : 'border-gray-200 bg-white hover:border-sky-200 hover:bg-gray-50'
+                                    }`}
+                            >
+                                <div className={`p-2.5 rounded-lg ${provider === 'gemini' ? 'bg-sky-500 text-white' : 'bg-gray-100 text-gray-500'}`}>
+                                    <Cloud className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <div className={`font-semibold text-sm ${provider === 'gemini' ? 'text-sky-700' : 'text-gray-900'}`}>
+                                        Gemini API
+                                    </div>
+                                    <div className="text-xs text-gray-500 mt-0.5">Google AI Studio</div>
+                                </div>
+                            </button>
+                            <button
+                                onClick={() => { setProvider('agent-platform'); setError(''); }}
+                                className={`relative flex items-center gap-3 p-4 rounded-xl border-2 transition-all text-left ${provider === 'agent-platform'
+                                    ? 'border-purple-500 bg-purple-50 shadow-sm'
+                                    : 'border-gray-200 bg-white hover:border-purple-200 hover:bg-gray-50'
+                                    }`}
+                            >
+                                <div className={`p-2.5 rounded-lg ${provider === 'agent-platform' ? 'bg-purple-500 text-white' : 'bg-gray-100 text-gray-500'}`}>
+                                    <Server className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <div className={`font-semibold text-sm ${provider === 'agent-platform' ? 'text-purple-700' : 'text-gray-900'}`}>
+                                        Agent Platform API
+                                    </div>
+                                    <div className="text-xs text-gray-500 mt-0.5">Google Cloud</div>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+
                     {/* Model Selection */}
                     <div>
                         <label className="block text-sm font-medium text-gray-700 mb-3">
-                            Chọn Model AI
+                            Chọn Model AI {provider === 'agent-platform' && <span className="text-purple-600 font-medium">(Agent Platform)</span>}
                         </label>
                         <div className="grid grid-cols-1 gap-3">
-                            {FALLBACK_MODELS.map((modelId) => {
+                            {availableModels.map((modelId) => {
                                 const info = MODEL_INFO[modelId];
                                 const isSelected = selectedModel === modelId;
                                 return (
                                     <button
                                         key={modelId}
                                         onClick={() => setSelectedModel(modelId)}
-                                        className={`relative flex items-center gap-3 p-4 rounded-lg border-2 transition-all text-left ${isSelected
-                                            ? 'border-sky-500 bg-sky-50 shadow-md'
-                                            : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
-                                            }`}
+                                        className={`relative flex items-center gap-3 p-4 rounded-xl border-2 transition-all text-left ${isSelected ? (provider === 'agent-platform' ? 'border-purple-500 bg-purple-50 shadow-sm' : 'border-sky-500 bg-sky-50 shadow-sm') : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'}`}
                                     >
-                                        <div className={`p-2 rounded-lg ${isSelected ? 'bg-sky-500 text-white' : 'bg-gray-100 text-gray-600'}`}>
+                                        <div className={`p-2.5 rounded-lg ${isSelected ? (provider === 'agent-platform' ? 'bg-purple-500 text-white' : 'bg-sky-500 text-white') : 'bg-gray-100 text-gray-600'}`}>
                                             <ModelIcon modelId={modelId} />
                                         </div>
                                         <div className="flex-1">
                                             <div className="flex items-center gap-2">
-                                                <span className={`font-semibold ${isSelected ? 'text-sky-700' : 'text-gray-900'}`}>
+                                                <span className={`font-semibold ${isSelected ? (provider === 'agent-platform' ? 'text-purple-700' : 'text-sky-700') : 'text-gray-900'}`}>
                                                     {info?.name || modelId}
                                                 </span>
                                                 {info?.isDefault && (
@@ -142,7 +193,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                                             </p>
                                         </div>
                                         {isSelected && (
-                                            <div className="w-5 h-5 bg-sky-500 rounded-full flex items-center justify-center">
+                                            <div className={`w-5 h-5 rounded-full flex items-center justify-center ${provider === 'agent-platform' ? 'bg-purple-500' : 'bg-sky-500'}`}>
                                                 <svg className="w-3 h-3 text-white" fill="currentColor" viewBox="0 0 20 20">
                                                     <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                                                 </svg>

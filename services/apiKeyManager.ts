@@ -36,8 +36,8 @@ const COOLDOWN_DURATION = 5 * 60 * 1000; // 5 phút cooldown cho key bị lỗi 
 const MAX_ERROR_COUNT = 1; // Xoay key ngay lập tức khi có lỗi quota (1 lần)
 
 // Đọc danh sách API key từ biến môi trường (.env)
-const getEnvKeys = (): { key: string; name: string }[] => {
-    const envKeys = import.meta.env.VITE_GEMINI_API_KEYS || '';
+const getEnvKeys = (envVarName: string = 'VITE_GEMINI_API_KEYS'): { key: string; name: string }[] => {
+    const envKeys = import.meta.env[envVarName] || '';
     if (!envKeys) return [];
     return envKeys
         .split(',')
@@ -78,7 +78,7 @@ class ApiKeyManager {
      */
     loadFromStorage(): void {
         try {
-            const stored = localStorage.getItem(STORAGE_KEY);
+            const stored = localStorage.getItem(this.storageKey);
             if (stored) {
                 const data = JSON.parse(stored);
                 this.keys = data.keys || [];
@@ -89,7 +89,7 @@ class ApiKeyManager {
             }
 
             // Migration: nếu có key cũ theo format cũ
-            const oldKey = localStorage.getItem('gemini_api_key');
+            const oldKey = localStorage.getItem(this.legacyKeyName);
             if (oldKey && this.keys.length === 0) {
                 this.addKey(oldKey, 'Key mặc định');
             }
@@ -110,7 +110,7 @@ class ApiKeyManager {
      */
     private injectBackupKeys(): void {
         let added = 0;
-        for (const backup of BACKUP_API_KEYS) {
+        for (const backup of this.backupKeys) {
             // Chỉ thêm nếu key chưa tồn tại trong danh sách
             if (!this.keys.some(k => k.key === backup.key)) {
                 if (this.keys.length < MAX_KEYS) {
@@ -140,12 +140,12 @@ class ApiKeyManager {
                 keys: this.keys,
                 currentIndex: this.currentIndex
             };
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+            localStorage.setItem(this.storageKey, JSON.stringify(data));
 
             // Cập nhật key cũ để tương thích ngược
             const activeKey = this.getActiveKey();
             if (activeKey) {
-                localStorage.setItem('gemini_api_key', activeKey);
+                localStorage.setItem(this.legacyKeyName, activeKey);
             }
         } catch (e) {
             console.error('Lỗi lưu API keys:', e);
@@ -491,4 +491,5 @@ class ApiKeyManager {
 }
 
 // Export singleton instance
-export const apiKeyManager = new ApiKeyManager();
+export const apiKeyManager = new ApiKeyManager('gemini_api_keys', 'gemini_api_key', getEnvKeys('VITE_GEMINI_API_KEYS'));
+export const agentPlatformApiKeyManager = new ApiKeyManager('agent_platform_api_keys', 'agent_platform_api_key', getEnvKeys('VITE_AGENT_PLATFORM_API_KEYS'));
