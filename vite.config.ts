@@ -17,6 +17,19 @@ export default defineConfig(({ mode }) => {
       alias: {
         '@': path.resolve('.'),
       }
+    },
+    build: {
+      chunkSizeWarningLimit: 1000,
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-pdf': ['pdfjs-dist'],
+            'vendor-docx': ['docx', 'mammoth'],
+            'vendor-markdown': ['react-markdown', 'rehype-katex', 'remark-gfm', 'remark-math']
+          }
+        }
+      }
     }
   };
 });
