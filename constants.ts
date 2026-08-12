@@ -1,4 +1,15 @@
 
+export type AiProvider = 'gemini' | 'agent-platform';
+
+export const AGENT_PLATFORM_MODELS = [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro'
+];
+
+export const AGENT_PLATFORM_FALLBACK_MODELS = [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro'
+];
 
 export const MODEL_NAME = 'gemini-3.5-flash';
 
@@ -33,6 +44,10 @@ export const MODEL_INFO: Record<string, { name: string; description: string; isD
     'gemini-3.1-pro-preview': {
         name: 'Gemini 3.1 Pro Preview',
         description: 'Mạnh mẽ cho phân tích phức tạp'
+    },
+    'gemini-2.5-pro': {
+        name: 'Gemini 2.5 Pro',
+        description: 'Mạnh mẽ nhất cho tác vụ phức tạp (Agent Platform)'
     }
 };
 
