@@ -30,7 +30,6 @@ export interface ApiKeyRotationResult {
 export type KeyRotationCallback = (info: { fromKey: string; toKey: string; reason: string }) => void;
 export type AllKeysFailedCallback = () => void;
 
-const STORAGE_KEY = 'gemini_api_keys';
 const MAX_KEYS = 16; // Tăng giới hạn để chứa cả backup keys
 const COOLDOWN_DURATION = 5 * 60 * 1000; // 5 phút cooldown cho key bị lỗi quota
 const MAX_ERROR_COUNT = 1; // Xoay key ngay lập tức khi có lỗi quota (1 lần)
@@ -47,15 +46,24 @@ const getEnvKeys = (envVarName: string = 'VITE_GEMINI_API_KEYS'): { key: string;
 };
 
 // Danh sách API key dự phòng - đọc từ .env (VITE_GEMINI_API_KEYS)
-const BACKUP_API_KEYS = getEnvKeys();
 
 class ApiKeyManager {
     private keys: ApiKeyInfo[] = [];
     private currentIndex: number = 0;
     private onKeyRotation?: KeyRotationCallback;
     private onAllKeysFailed?: AllKeysFailedCallback;
+    private readonly storageKey: string;
+    private readonly legacyKeyName: string;
+    private readonly backupKeys: { key: string; name: string }[];
 
-    constructor() {
+    constructor(
+        storageKey: string = 'gemini_api_keys',
+        legacyKeyName: string = 'gemini_api_key',
+        backupKeys: { key: string; name: string }[] = [],
+    ) {
+        this.storageKey = storageKey;
+        this.legacyKeyName = legacyKeyName;
+        this.backupKeys = Array.isArray(backupKeys) ? backupKeys : [];
         this.loadFromStorage();
     }
 
@@ -81,8 +89,8 @@ class ApiKeyManager {
             const stored = localStorage.getItem(this.storageKey);
             if (stored) {
                 const data = JSON.parse(stored);
-                this.keys = data.keys || [];
-                this.currentIndex = data.currentIndex || 0;
+                this.keys = Array.isArray(data?.keys) ? data.keys : [];
+                this.currentIndex = Number.isInteger(data?.currentIndex) ? data.currentIndex : 0;
 
                 // Reset các key đã hết cooldown
                 this.checkAndResetCooldowns();
