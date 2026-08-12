@@ -82,8 +82,14 @@ const App: React.FC = () => {
       setIsUnlocked(true);
     }
 
+    // Load provider từ localStorage
+    const savedProvider = (localStorage.getItem('ai_provider') as AiProvider) || 'gemini';
+    setCurrentProvider(savedProvider);
+
     // Load API key từ localStorage hoặc .env
-    const savedKey = localStorage.getItem('gemini_api_key');
+    const keyStorageKey = savedProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
+    const envVarName = savedProvider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS';
+    const savedKey = localStorage.getItem(keyStorageKey);
     const savedModel = localStorage.getItem('selected_model');
 
     if (savedKey) {
@@ -94,7 +100,7 @@ const App: React.FC = () => {
       if (envKeys.length > 0) {
         const firstEnvKey = envKeys[0];
         setApiKey(firstEnvKey);
-        localStorage.setItem(storageKey, firstEnvKey);
+        localStorage.setItem(keyStorageKey, firstEnvKey);
         console.log('🔑 Tự động sử dụng API key từ biến môi trường');
       } else {
         // Không có key nào → hiển thị modal bắt buộc nhập
@@ -125,18 +131,21 @@ const App: React.FC = () => {
     setCheckingAuth(false);
   }, []);
 
-  const handleSaveApiKey = (key: string, model: string) => {
-    localStorage.setItem('gemini_api_key', key);
+  const handleSaveApiKey = (key: string, model: string, provider: AiProvider = 'gemini') => {
+    const keyStorageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
+    localStorage.setItem(keyStorageKey, key);
     localStorage.setItem('selected_model', model);
+    localStorage.setItem('ai_provider', provider);
     setApiKey(key);
     setSelectedModel(model);
+    setCurrentProvider(provider);
     setShowApiModal(false);
 
     // 🆕 Nếu đang có lỗi (ví dụ: hết quota), clear error và reinitialize chat với key mới
     if (state.error) {
       setState(prev => ({ ...prev, error: null }));
       // Reinitialize chat session với key mới
-      initializeGeminiChat(key, model);
+      initializeGeminiChat(key, model, provider);
     }
   };
 
@@ -338,10 +347,12 @@ const App: React.FC = () => {
       }
 
       // Initialize Gemini chat với API key
-      const savedKey = localStorage.getItem('gemini_api_key');
+      const restoredProvider = (localStorage.getItem('ai_provider') as AiProvider) || 'gemini';
+      const restoreKeyStorage = restoredProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
+      const savedKey = localStorage.getItem(restoreKeyStorage);
       const savedModel = localStorage.getItem('selected_model');
       if (savedKey) {
-        initializeGeminiChat(savedKey, savedModel || undefined);
+        initializeGeminiChat(savedKey, savedModel || undefined, restoredProvider);
         // Khôi phục history SAU khi init (vì init reset history)
         if (sessionData.chatHistory && sessionData.chatHistory.length > 0) {
           setChatHistory(sessionData.chatHistory);
@@ -1400,7 +1411,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
     <div className="min-h-screen bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 flex flex-col lg:flex-row font-sans text-gray-900">
       <ApiKeyModal
         isOpen={showApiModal}
-        onSave={handleSaveApiKey}
+        onSave={(key, model, provider) => handleSaveApiKey(key, model, provider)}
         onClose={() => setShowApiModal(false)}
         isDismissible={!!apiKey}
       />
