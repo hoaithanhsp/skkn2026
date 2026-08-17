@@ -2,6 +2,7 @@
 export const accounts = [
     { username: "admin", password: "admin123", name: "Quản trị viên" },
     { username: "duonghangdtntls@gmail.com", password: "SKKN100", name: "GV" },
+    { username: "vanhoahd91@gmail.com", password: "SKKN100", name: "GV" },
     { username: "thamktd81@gmail.com", password: "SKKN100", name: "GV" },
     { username: "phamthithuhuonghp8@gmail.com", password: "SKKN100", name: "GV" },
     { username: "VIPKIMCUONG", password: "123456", name: "GV" },
