@@ -275,9 +275,9 @@ class ApiKeyManager {
 
         keyInfo.lastError = errorType;
 
-        if (errorType === 'MODEL_OVERLOADED') {
+        if (errorType === 'MODEL_OVERLOADED' || errorType === 'TRANSIENT_SERVER_ERROR' || errorType === 'MODEL_NOT_FOUND') {
             this.saveToStorage();
-            console.log(`⚠️ Model Gemini đang quá tải tạm thời; key ${this.maskKey(key)} vẫn được giữ active`);
+            console.log(`⚠️ Model Gemini đang quá tải hoặc lỗi máy chủ tạm thời (${errorType}); key ${this.maskKey(key)} vẫn được giữ active`);
             return {
                 success: false,
                 hasMoreKeys: this.hasAvailableKeys(),

@@ -1,7 +1,30 @@
 
-import { GoogleGenAI, Chat } from "@google/genai";
-import { SYSTEM_INSTRUCTION, FALLBACK_MODELS, AiProvider, AGENT_PLATFORM_MODELS } from "../constants";
+import { GoogleGenAI, Chat, ThinkingLevel } from "@google/genai";
+import {
+  SYSTEM_INSTRUCTION,
+  FALLBACK_MODELS,
+  AiProvider,
+  AGENT_PLATFORM_MODELS,
+  AGENT_PLATFORM_FALLBACK_MODELS
+} from "../constants";
 import { TitleAnalysisResult } from '../types';
+
+export type FallbackNoticeCallback = (notice: string | null) => void;
+
+let globalFallbackNoticeCallback: FallbackNoticeCallback | null = null;
+
+export const setOnFallbackNotice = (callback: FallbackNoticeCallback | null) => {
+  globalFallbackNoticeCallback = callback;
+};
+
+const emitFallbackNotice = (notice: string | null, localCallback?: FallbackNoticeCallback) => {
+  if (localCallback) {
+    localCallback(notice);
+  }
+  if (globalFallbackNoticeCallback) {
+    globalFallbackNoticeCallback(notice);
+  }
+};
 
 // Hàm phân tích và trả về thông báo lỗi thân thiện
 export const parseApiError = (error: any): string => {
@@ -9,6 +32,12 @@ export const parseApiError = (error: any): string => {
   const errorString = JSON.stringify(error) || '';
   const normalizedMessage = errorMessage.toLowerCase();
   const normalizedErrorString = errorString.toLowerCase();
+  const combined = `${normalizedMessage} ${normalizedErrorString}`;
+
+  // Kiểm tra lỗi abort (người dùng hủy)
+  if (error?.name === 'AbortError' || errorMessage.includes('AbortError') || errorMessage.includes('hủy bỏ')) {
+    return 'ABORTED';
+  }
 
   // Kiểm tra lỗi quota exceeded (429)
   if (errorString.includes('429') ||
@@ -19,33 +48,74 @@ export const parseApiError = (error: any): string => {
     return 'QUOTA_EXCEEDED';
   }
 
-  // Kiểm tra lỗi model/service quá tải tạm thời (503)
-  if (errorString.includes('503') ||
-    normalizedMessage.includes('unavailable') ||
-    normalizedErrorString.includes('unavailable') ||
-    normalizedMessage.includes('high demand') ||
-    normalizedErrorString.includes('high demand') ||
-    normalizedMessage.includes('overloaded') ||
-    normalizedErrorString.includes('overloaded') ||
-    normalizedMessage.includes('service unavailable') ||
-    normalizedMessage.includes('try again later')) {
-    return 'MODEL_OVERLOADED';
-  }
-
   // Kiểm tra lỗi rate limit
-  if (normalizedMessage.includes('rate') || normalizedMessage.includes('limit')) {
+  if (normalizedMessage.includes('rate limit') || normalizedMessage.includes('too many requests')) {
     return 'RATE_LIMIT';
   }
 
-  // Kiểm tra lỗi API key không hợp lệ
+  // Kiểm tra lỗi model/service quá tải tạm thời (503 / UNAVAILABLE)
+  if (errorString.includes('503') ||
+    combined.includes('unavailable') ||
+    combined.includes('high demand') ||
+    combined.includes('overloaded') ||
+    combined.includes('service unavailable') ||
+    combined.includes('temporarily unavailable') ||
+    combined.includes('try again later')) {
+    return 'MODEL_OVERLOADED';
+  }
+
+  // Kiểm tra lỗi máy chủ / mạng tạm thời (500, 502, 504, DEADLINE_EXCEEDED, fetch failed...)
+  if (errorString.includes('500') ||
+    errorString.includes('502') ||
+    errorString.includes('504') ||
+    combined.includes('internal error') ||
+    combined.includes('internal_error') ||
+    combined.includes('deadline_exceeded') ||
+    combined.includes('bad gateway') ||
+    combined.includes('gateway timeout') ||
+    combined.includes('fetch failed') ||
+    combined.includes('failed to fetch') ||
+    combined.includes('networkerror') ||
+    combined.includes('econnreset') ||
+    combined.includes('etimedout')) {
+    return 'TRANSIENT_SERVER_ERROR';
+  }
+
+  // Kiểm tra lỗi model không tồn tại hoặc không hỗ trợ (404 / NOT_FOUND)
+  if (errorString.includes('404') ||
+    combined.includes('not_found') ||
+    combined.includes('is not found') ||
+    combined.includes('not supported for generatecontent') ||
+    combined.includes('model not found')) {
+    return 'MODEL_NOT_FOUND';
+  }
+
+  // Kiểm tra lỗi sai tham số request (400 / INVALID_ARGUMENT)
+  if (errorString.includes('400') ||
+    combined.includes('invalid_argument') ||
+    combined.includes('thinking_budget and thinking_level are not supported together') ||
+    combined.includes('thinking level is not supported for this model')) {
+    return 'INVALID_ARGUMENT';
+  }
+
+  // Kiểm tra lỗi quyền truy cập (403 / PERMISSION_DENIED)
+  if (errorString.includes('403') ||
+    combined.includes('permission_denied') ||
+    combined.includes('forbidden')) {
+    return 'PERMISSION_DENIED';
+  }
+
+  // Kiểm tra lỗi API key không hợp lệ (401 / API_KEY_INVALID)
   if (errorMessage.includes('API_KEY_INVALID') ||
     errorMessage.includes('401') ||
-    errorString.includes('403') ||
-    normalizedErrorString.includes('api_key_invalid') ||
-    normalizedErrorString.includes('permission_denied') ||
-    normalizedMessage.includes('unauthorized') ||
-    errorMessage.includes('PERMISSION_DENIED')) {
+    combined.includes('api_key_invalid') ||
+    combined.includes('unauthorized')) {
     return 'INVALID_API_KEY';
+  }
+
+  // Kiểm tra lỗi rate limit chung
+  if (normalizedMessage.includes('rate') || normalizedMessage.includes('limit')) {
+    return 'RATE_LIMIT';
   }
 
   // Kiểm tra lỗi timeout
@@ -53,12 +123,7 @@ export const parseApiError = (error: any): string => {
     return 'TIMEOUT';
   }
 
-  // Kiểm tra lỗi abort (người dùng hủy)
-  if (error?.name === 'AbortError' || errorMessage.includes('AbortError') || errorMessage.includes('hủy bỏ')) {
-    return 'ABORTED';
-  }
-
-  // Kiểm tra lỗi kết nối
+  // Kiểm tra lỗi kết nối mạng
   if (normalizedMessage.includes('network') ||
     normalizedMessage.includes('fetch') ||
     normalizedMessage.includes('connection')) {
@@ -66,6 +131,23 @@ export const parseApiError = (error: any): string => {
   }
 
   return 'UNKNOWN';
+};
+
+export const isFallbackableError = (error: any, provider: AiProvider = 'gemini'): boolean => {
+  const errorType = parseApiError(error);
+  if (
+    errorType === 'MODEL_OVERLOADED' ||
+    errorType === 'TRANSIENT_SERVER_ERROR' ||
+    errorType === 'MODEL_NOT_FOUND' ||
+    errorType === 'TIMEOUT' ||
+    errorType === 'NETWORK_ERROR'
+  ) {
+    return true;
+  }
+  if (provider === 'agent-platform' && errorType === 'PERMISSION_DENIED') {
+    return true;
+  }
+  return false;
 };
 
 // Hàm tạo thông báo lỗi thân thiện
@@ -98,24 +180,27 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
       };
 
     case 'MODEL_OVERLOADED':
+    case 'TRANSIENT_SERVER_ERROR':
+    case 'MODEL_NOT_FOUND':
       return {
         type: 'model_overloaded',
-        title: '⚠️ Model Gemini đang quá tải',
-        message: 'Model Google Gemini đang quá tải tạm thời. Đây là lỗi khả dụng dịch vụ hoặc model, không phải lỗi API Key.',
+        title: '⚠️ Model Gemini đang quá tải tạm thời',
+        message: 'Các model Google Gemini hiện đang quá tải hoặc bảo trì tạm thời. Đây là lỗi khả dụng dịch vụ từ Google, không phải lỗi API Key.',
         suggestions: [
           '🔄 Thử lại sau ít phút',
-          '⚡ Chọn model nhẹ hơn như Gemini 3.1 Flash-Lite hoặc Gemini 2.5 Flash',
+          '⚡ Chọn model nhẹ hơn như Gemini 3.5 Flash-Lite hoặc Gemini 3.1 Flash-Lite',
           '🔑 Giữ nguyên API Key hiện tại; chỉ đổi key nếu có lỗi quota hoặc key không hợp lệ'
         ]
       };
 
     case 'INVALID_API_KEY':
+    case 'PERMISSION_DENIED':
       return {
         type: 'auth',
-        title: '🔐 API Key không hợp lệ',
-        message: 'API Key bạn đang sử dụng không đúng hoặc đã hết hạn.',
+        title: '🔐 API Key không hợp lệ hoặc không có quyền',
+        message: 'API Key bạn đang sử dụng không đúng, đã hết hạn hoặc không có quyền truy cập dịch vụ đã chọn.',
         suggestions: [
-          '🔑 Kiểm tra lại API Key đã nhập',
+          '🔑 Kiểm tra lại API Key và dịch vụ AI (Gemini API / Agent Platform) đã chọn',
           '🆕 Tạo API Key mới tại Google AI Studio',
           '📋 Đảm bảo copy đầy đủ API Key (không thừa/thiếu ký tự)'
         ]
@@ -175,19 +260,20 @@ let currentApiKey: string | null = null;
 let currentSelectedModel: string | null = null;
 let currentProvider: AiProvider = 'gemini';
 
-const createGoogleAiClient = (apiKey: string, provider: AiProvider = 'gemini') => {
-  const config: any = { apiKey };
+export const createGoogleAiClient = (apiKey: string, provider: AiProvider = 'gemini') => {
   if (provider === 'agent-platform') {
-    config.vertexai = true;
+    return new GoogleGenAI({ vertexai: true, apiKey });
   }
-  return new GoogleGenAI(config);
+  return new GoogleGenAI({ apiKey });
 };
+
 let history: any[] = []; // Store history to restore when switching models
 
 export const initializeGeminiChat = (apiKey: string, selectedModel?: string, provider: AiProvider = 'gemini') => {
   currentApiKey = apiKey;
-  currentSelectedModel = selectedModel || FALLBACK_MODELS[0];
   currentProvider = provider;
+  const defaultModel = provider === 'agent-platform' ? AGENT_PLATFORM_MODELS[0] : FALLBACK_MODELS[0];
+  currentSelectedModel = selectedModel || defaultModel;
   chatSession = null;
   history = []; // Reset history on new initialization
 };
@@ -202,22 +288,82 @@ export const setChatHistory = (savedHistory: any[]) => {
   history = savedHistory || [];
 };
 
-// Sắp xếp models với model được chọn đầu tiên
-const getOrderedModels = (selectedModel?: string | null, provider: AiProvider = currentProvider): string[] => {
+// Sắp xếp models với model được chọn đầu tiên, theo sau là chuỗi fallback chuẩn
+export const getOrderedModels = (selectedModel?: string | null, provider: AiProvider = currentProvider): string[] => {
   const preferredModel = selectedModel || currentSelectedModel;
-  const fallbacks = provider === 'agent-platform' ? AGENT_PLATFORM_MODELS : FALLBACK_MODELS;
+  const allowedModels = provider === 'agent-platform' ? AGENT_PLATFORM_MODELS : FALLBACK_MODELS;
+  const fallbackChain = provider === 'agent-platform' ? AGENT_PLATFORM_FALLBACK_MODELS : FALLBACK_MODELS;
 
-  if (!preferredModel || !(fallbacks as readonly string[]).includes(preferredModel)) {
-    return [...fallbacks];
+  if (!preferredModel || !(allowedModels as readonly string[]).includes(preferredModel)) {
+    return [...fallbackChain];
   }
 
-  const orderedModels = [preferredModel];
-  for (const model of fallbacks) {
-    if (model !== preferredModel) {
-      orderedModels.push(model);
+  return [preferredModel, ...fallbackChain.filter((model) => model !== preferredModel)];
+};
+
+// Tạo cấu hình chuẩn cho từng thế hệ model (Gemini 3.x vs 2.5) và provider
+const buildGenerationConfig = ({
+  model,
+  provider = currentProvider,
+  taskType = 'main',
+  includeSystemInstruction = false,
+  enableSearch = false,
+  customConfig
+}: {
+  model: string;
+  provider?: AiProvider;
+  taskType?: 'main' | 'auxiliary';
+  includeSystemInstruction?: boolean;
+  enableSearch?: boolean;
+  customConfig?: Record<string, any>;
+}) => {
+  const isGemini3 = model.startsWith('gemini-3');
+  const isLiteModel = model.includes('lite');
+  const config: Record<string, any> = {
+    ...(customConfig || {})
+  };
+
+  if (includeSystemInstruction && !config.systemInstruction) {
+    config.systemInstruction = SYSTEM_INSTRUCTION;
+  }
+
+  if (taskType === 'main' && !config.maxOutputTokens) {
+    config.maxOutputTokens = 65536;
+  }
+
+  if (isGemini3) {
+    // Tuyệt đối không truyền temperature, topP, topK, thinkingBudget cho Gemini 3.x
+    delete config.temperature;
+    delete config.topP;
+    delete config.topK;
+    if (provider !== 'agent-platform' && !isLiteModel) {
+      config.thinkingConfig = {
+        thinkingLevel: taskType === 'auxiliary' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM
+      };
+    } else {
+      delete config.thinkingConfig;
+    }
+  } else {
+    // Gemini 2.5 trở xuống
+    if (config.temperature === undefined) {
+      config.temperature = taskType === 'auxiliary' ? 0.5 : 0.85;
+    }
+    if (taskType === 'main') {
+      if (config.topK === undefined) config.topK = 64;
+      if (config.topP === undefined) config.topP = 0.92;
+      if (provider !== 'agent-platform' && !config.thinkingConfig && !isLiteModel) {
+        config.thinkingConfig = { thinkingBudget: 2048 };
+      }
     }
   }
-  return orderedModels;
+
+  if (enableSearch && provider === 'gemini') {
+    config.tools = [{ googleSearch: {} }];
+  } else {
+    delete config.tools;
+  }
+
+  return config;
 };
 
 // Timeout mặc định cho mỗi request (120 giây - đủ dài cho SKKN generation)
@@ -226,17 +372,21 @@ const DEFAULT_STREAM_TIMEOUT = 120_000;
 const generateContentWithModelFallback = async ({
   apiKey,
   selectedModel,
-  provider = 'gemini',
+  provider = currentProvider,
   contents,
   config,
-  logLabel = 'generateContent'
+  taskType = 'auxiliary',
+  logLabel = 'generateContent',
+  onFallback
 }: {
   apiKey: string;
   selectedModel?: string;
   provider?: AiProvider;
   contents: any;
   config?: any;
+  taskType?: 'main' | 'auxiliary';
   logLabel?: string;
+  onFallback?: FallbackNoticeCallback;
 }) => {
   const ai = createGoogleAiClient(apiKey, provider);
   const modelsToTry = getOrderedModels(selectedModel, provider);
@@ -244,34 +394,51 @@ const generateContentWithModelFallback = async ({
 
   console.log(`🚀 ${logLabel}: sẽ thử ${modelsToTry.length} model theo thứ tự: ${modelsToTry.join(' → ')}`);
 
-  for (const model of modelsToTry) {
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
     try {
       console.log(`🤖 ${logLabel}: đang thử model ${model}`);
+      const mergedConfig = buildGenerationConfig({
+        model,
+        provider,
+        taskType,
+        customConfig: config
+      });
       const response = await ai.models.generateContent({
         model,
         contents,
-        ...(config ? { config } : {})
+        ...(Object.keys(mergedConfig).length > 0 ? { config: mergedConfig } : {})
       });
       console.log(`✅ ${logLabel}: thành công với model ${model}`);
+      emitFallbackNotice(null, onFallback);
       return response;
     } catch (error: any) {
       lastError = error;
       const errorType = parseApiError(error);
       console.warn(`⚠️ ${logLabel}: model ${model} lỗi ${errorType}`, error?.message || error);
 
-      if (errorType === 'INVALID_API_KEY' || errorType === 'ABORTED') {
+      if (!isFallbackableError(error, provider)) {
         break;
+      }
+
+      const nextModel = modelsToTry[i + 1];
+      if (nextModel) {
+        emitFallbackNotice(
+          `Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} đang bận)...`,
+          onFallback
+        );
       }
     }
   }
 
+  emitFallbackNotice(null, onFallback);
   throw lastError || new Error('Tất cả model Gemini đều thất bại. Vui lòng thử lại sau.');
 };
 
 export const sendMessageStream = async (
   message: string,
   onChunk: (text: string) => void,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
+  options?: { signal?: AbortSignal; timeoutMs?: number; onFallback?: FallbackNoticeCallback }
 ) => {
   // Sử dụng API key từ localStorage (đã được khởi tạo qua initializeGeminiChat)
   if (!currentApiKey) {
@@ -280,6 +447,7 @@ export const sendMessageStream = async (
 
   const externalSignal = options?.signal;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT;
+  const onFallback = options?.onFallback;
 
   // Kiểm tra nếu đã bị hủy trước khi bắt đầu
   if (externalSignal?.aborted) {
@@ -287,16 +455,18 @@ export const sendMessageStream = async (
   }
 
   let lastError: any = null;
-  const modelsToTry = getOrderedModels();
+  const modelsToTry = getOrderedModels(currentSelectedModel, currentProvider);
 
   console.log(`🚀 Bắt đầu gửi tin nhắn. Sẽ thử ${modelsToTry.length} model theo thứ tự: ${modelsToTry.join(' → ')}`);
 
   // Thử lần lượt các model theo thứ tự fallback
-  for (const model of modelsToTry) {
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
     let hasEmittedChunks = false;
 
     // Kiểm tra abort trước mỗi lần thử model
     if (externalSignal?.aborted) {
+      emitFallbackNotice(null, onFallback);
       throw new DOMException("Đã hủy bỏ quá trình.", "AbortError");
     }
 
@@ -305,17 +475,17 @@ export const sendMessageStream = async (
 
       // Tạo session với model hiện tại
       const ai = createGoogleAiClient(currentApiKey, currentProvider);
+      const chatConfig = buildGenerationConfig({
+        model,
+        provider: currentProvider,
+        taskType: 'main',
+        includeSystemInstruction: true,
+        enableSearch: true
+      });
+
       chatSession = ai.chats.create({
         model: model,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          temperature: 0.85,
-          topK: 64,
-          topP: 0.92,
-          maxOutputTokens: 65536,
-          thinkingConfig: { thinkingBudget: 2048 },
-          tools: [{ googleSearch: {} }]
-        },
+        config: chatConfig,
         history: history
       });
 
@@ -371,12 +541,14 @@ export const sendMessageStream = async (
       history.push({ role: 'user', parts: [{ text: message }] });
       history.push({ role: 'model', parts: [{ text: fullResponse }] });
       console.log(`✅ Thành công với model ${model}`);
+      emitFallbackNotice(null, onFallback);
       return;
 
     } catch (error: any) {
       // Nếu là lỗi abort, throw ngay không fallback
       if (error?.name === 'AbortError') {
         console.log('🛑 Đã hủy bỏ quá trình bởi người dùng.');
+        emitFallbackNotice(null, onFallback);
         throw error;
       }
 
@@ -387,13 +559,22 @@ export const sendMessageStream = async (
 
       if (hasEmittedChunks) {
         console.warn(`⚠️ Model ${model} đã trả một phần nội dung trước khi lỗi; không tự fallback để tránh trộn nội dung.`);
+        emitFallbackNotice(null, onFallback);
         throw error;
       }
 
-      console.log(`⏭️ Lỗi ${errorType}, thử model tiếp theo...`);
-
-      if (errorType === 'INVALID_API_KEY') {
+      if (!isFallbackableError(error, currentProvider)) {
+        console.log(`🛑 Lỗi ${errorType} không thuộc diện fallback model, dừng thử model.`);
         break;
+      }
+
+      const nextModel = modelsToTry[i + 1];
+      if (nextModel) {
+        console.log(`⏭️ Lỗi ${errorType}, tự động chuyển từ ${model} sang ${nextModel}...`);
+        emitFallbackNotice(
+          `Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} đang bận)...`,
+          onFallback
+        );
       }
 
       // Tiếp tục thử model tiếp theo
@@ -402,6 +583,7 @@ export const sendMessageStream = async (
   }
 
   // Tất cả models đều thất bại
+  emitFallbackNotice(null, onFallback);
   console.error(`💀 Tất cả ${modelsToTry.length} models đều thất bại.`);
   throw lastError || new Error("Tất cả models đều thất bại. Vui lòng kiểm tra API key hoặc thử lại sau.");
 };
@@ -412,7 +594,7 @@ export const analyzeDocumentForSKKN = async (
   documentContent: string,
   documentType: 'reference' | 'template',
   selectedModel?: string,
-  provider: AiProvider = 'gemini'
+  provider: AiProvider = currentProvider
 ): Promise<string> => {
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = documentContent.substring(0, 20000);
@@ -482,6 +664,7 @@ Hãy phân tích và trả về kết quả theo format sau:
       selectedModel,
       provider,
       contents: prompt,
+      taskType: 'auxiliary',
       logLabel: 'analyzeDocumentForSKKN'
     });
 
@@ -505,7 +688,7 @@ export const extractSKKNStructure = async (
   apiKey: string,
   templateContent: string,
   selectedModel?: string,
-  provider: AiProvider = 'gemini'
+  provider: AiProvider = currentProvider
 ): Promise<SKKNSection[]> => {
   // Giới hạn nội dung để tránh vượt token limit
   const truncatedContent = templateContent.substring(0, 25000);
@@ -548,6 +731,7 @@ BẮT ĐẦU JSON NGAY:`;
       selectedModel,
       provider,
       contents: prompt,
+      taskType: 'auxiliary',
       logLabel: 'extractSKKNStructure'
     });
 
@@ -592,7 +776,7 @@ export const analyzeTitleSKKN = async (
   subject?: string,
   level?: string,
   selectedModel?: string,
-  provider: AiProvider = 'gemini'
+  provider: AiProvider = currentProvider
 ): Promise<TitleAnalysisResult> => {
   const prompt = `Bạn là chuyên gia phân tích tên đề tài Sáng kiến kinh nghiệm (SKKN) với 20 năm kinh nghiệm.
 
@@ -723,6 +907,7 @@ BẮT ĐẦU JSON NGAY:`;
       selectedModel,
       provider,
       contents: prompt,
+      taskType: 'auxiliary',
       logLabel: 'analyzeTitleSKKN'
     });
 

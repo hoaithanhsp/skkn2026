@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Button } from './Button';
 import { Key, X, Zap, Cpu, Sparkles, ExternalLink, Cloud, Server } from 'lucide-react';
-import { FALLBACK_MODELS, AGENT_PLATFORM_MODELS, MODEL_INFO, AiProvider } from '../constants';
+import {
+    FALLBACK_MODELS,
+    AGENT_PLATFORM_MODELS,
+    MODEL_INFO,
+    AiProvider,
+    GEMINI_MODEL_STORAGE_KEY,
+    LEGACY_GEMINI_MODEL_STORAGE_KEY
+} from '../constants';
 import { isValidGoogleAiApiKey, maskGoogleAiApiKey } from '../services/googleAiApiKey';
 
 interface ApiKeyModalProps {
@@ -29,7 +36,11 @@ const ModelIcon: React.FC<{ modelId: string }> = ({ modelId }) => {
 };
 
 export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClose, isDismissible = true }) => {
-    const [provider, setProvider] = useState<AiProvider>('gemini');
+    const [provider, setProvider] = useState<AiProvider>(() => {
+        const raw = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
+        if (raw === 'agent-platform') return 'agent-platform';
+        return 'gemini';
+    });
     const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
     const [apiKey, setApiKey] = useState('');
     const [error, setError] = useState('');
@@ -41,16 +52,31 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
     const availableModels = provider === 'gemini' ? FALLBACK_MODELS : AGENT_PLATFORM_MODELS;
     const storageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
 
+    // Load provider từ localStorage khi mở modal
+    useEffect(() => {
+        if (isOpen) {
+            const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
+            if (rawProvider === 'vertex') {
+                localStorage.setItem('google_ai_provider', 'gemini');
+                setProvider('gemini');
+            } else if (rawProvider === 'agent-platform' || rawProvider === 'gemini') {
+                setProvider(rawProvider);
+            }
+        }
+    }, [isOpen]);
+
     // Load từ localStorage khi modal mở hoặc đổi provider
     useEffect(() => {
         if (isOpen) {
+            localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+            localStorage.removeItem('selected_model');
             const savedKey = localStorage.getItem(storageKey) || '';
-            const savedModel = localStorage.getItem('selected_model');
+            const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
 
             setApiKey(savedKey);
-            
+
             // Chỉ set savedModel nếu nó thuộc provider hiện tại
-            if (savedModel && availableModels.includes(savedModel as any)) {
+            if (savedModel && (availableModels as readonly string[]).includes(savedModel)) {
                 setSelectedModel(savedModel);
             } else {
                 setSelectedModel(availableModels[0]);
@@ -77,10 +103,14 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
             return;
         }
 
-        // Lưu vào localStorage
+        // Lưu vào localStorage theo chuẩn api.md v4.2
+        localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+        localStorage.removeItem('selected_model');
+        localStorage.removeItem('ai_provider');
         localStorage.setItem(storageKey, keyToSave);
-        localStorage.setItem('selected_model', selectedModel);
-        localStorage.setItem('ai_provider', provider); // Lưu provider đã chọn
+        localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, selectedModel);
+        localStorage.setItem('google_ai_provider', provider);
+        localStorage.setItem('google_ai_provider_selection_source', 'manual');
 
         setError('');
         onSave(keyToSave, selectedModel, provider);

@@ -1,8 +1,27 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { UserInfo, GenerationStep, GenerationState, SKKNTemplate } from './types';
-import { STEPS_INFO, SECTION_III_1_PROMPT, FALLBACK_MODELS, HIGHER_ED_LEVELS, HIGHER_ED_SYSTEM_INSTRUCTION, AiProvider } from './constants';
-import { initializeGeminiChat, sendMessageStream, getFriendlyErrorMessage, parseApiError, getChatHistory, setChatHistory } from './services/geminiService';
+import {
+  STEPS_INFO,
+  SECTION_III_1_PROMPT,
+  FALLBACK_MODELS,
+  AGENT_PLATFORM_MODELS,
+  HIGHER_ED_LEVELS,
+  HIGHER_ED_SYSTEM_INSTRUCTION,
+  AiProvider,
+  GEMINI_MODEL_STORAGE_KEY,
+  LEGACY_GEMINI_MODEL_STORAGE_KEY
+} from './constants';
+import {
+  initializeGeminiChat,
+  sendMessageStream,
+  getFriendlyErrorMessage,
+  parseApiError,
+  getChatHistory,
+  setChatHistory,
+  setOnFallbackNotice
+} from './services/geminiService';
 import { apiKeyManager, agentPlatformApiKeyManager } from './services/apiKeyManager';
+import { isValidGoogleAiApiKey } from './services/googleAiApiKey';
 import { SKKNForm } from './components/SKKNForm';
 import { DocumentPreview } from './components/DocumentPreview';
 import { Button } from './components/Button';
@@ -69,11 +88,17 @@ const App: React.FC = () => {
   const [pendingSessionData, setPendingSessionData] = useState<SessionData | null>(null);
   const [sessionSavedAt, setSessionSavedAt] = useState<string | null>(null);
 
-  // API Key State
+  // API Key & Fallback Notice State
   const [apiKey, setApiKey] = useState('');
   const [showApiModal, setShowApiModal] = useState(false);
   const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
   const [currentProvider, setCurrentProvider] = useState<AiProvider>('gemini');
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOnFallbackNotice(setFallbackNotice);
+    return () => setOnFallbackNotice(null);
+  }, []);
 
   // Check LocalStorage on Mount
   useEffect(() => {
@@ -82,21 +107,41 @@ const App: React.FC = () => {
       setIsUnlocked(true);
     }
 
-    // Load provider từ localStorage
-    const savedProvider = (localStorage.getItem('ai_provider') as AiProvider) || 'gemini';
+    // Migrate & load provider từ localStorage
+    const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
+    let savedProvider: AiProvider = 'gemini';
+    if (rawProvider === 'vertex') {
+      localStorage.setItem('google_ai_provider', 'gemini');
+      savedProvider = 'gemini';
+    } else if (rawProvider === 'agent-platform') {
+      savedProvider = 'agent-platform';
+      localStorage.setItem('google_ai_provider', 'agent-platform');
+    } else {
+      savedProvider = 'gemini';
+      localStorage.setItem('google_ai_provider', 'gemini');
+    }
+    localStorage.removeItem('ai_provider');
     setCurrentProvider(savedProvider);
+
+    // Xóa key lưu model cũ để nâng cấp lên gemini-3.8-flash
+    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+    localStorage.removeItem('selected_model');
 
     // Load API key từ localStorage hoặc .env
     const keyStorageKey = savedProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
     const envVarName = savedProvider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS';
     const savedKey = localStorage.getItem(keyStorageKey);
-    const savedModel = localStorage.getItem('selected_model');
+    const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
+    const availableModels = savedProvider === 'agent-platform' ? AGENT_PLATFORM_MODELS : FALLBACK_MODELS;
 
-    if (savedKey) {
+    if (savedKey && isValidGoogleAiApiKey(savedKey)) {
       setApiKey(savedKey);
     } else {
       // Thử lấy key từ biến môi trường (.env)
-      const envKeys = (import.meta.env[envVarName] || '').split(',').map((k: string) => k.trim()).filter((k: string) => k.length > 0);
+      const envKeys = (import.meta.env[envVarName] || '')
+        .split(',')
+        .map((k: string) => k.trim())
+        .filter((k: string) => isValidGoogleAiApiKey(k));
       if (envKeys.length > 0) {
         const firstEnvKey = envKeys[0];
         setApiKey(firstEnvKey);
@@ -108,8 +153,12 @@ const App: React.FC = () => {
       }
     }
 
-    if (savedModel && FALLBACK_MODELS.includes(savedModel)) {
+    if (savedModel && (availableModels as readonly string[]).includes(savedModel)) {
       setSelectedModel(savedModel);
+    } else {
+      const defaultModel = availableModels[0];
+      setSelectedModel(defaultModel);
+      localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, defaultModel);
     }
 
     // Kiểm tra phiên làm việc đã lưu
@@ -133,9 +182,13 @@ const App: React.FC = () => {
 
   const handleSaveApiKey = (key: string, model: string, provider: AiProvider = 'gemini') => {
     const keyStorageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
+    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+    localStorage.removeItem('selected_model');
+    localStorage.removeItem('ai_provider');
     localStorage.setItem(keyStorageKey, key);
-    localStorage.setItem('selected_model', model);
-    localStorage.setItem('ai_provider', provider);
+    localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
+    localStorage.setItem('google_ai_provider', provider);
+    localStorage.setItem('google_ai_provider_selection_source', 'manual');
     setApiKey(key);
     setSelectedModel(model);
     setCurrentProvider(provider);
@@ -347,10 +400,11 @@ const App: React.FC = () => {
       }
 
       // Initialize Gemini chat với API key
-      const restoredProvider = (localStorage.getItem('ai_provider') as AiProvider) || 'gemini';
+      const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
+      const restoredProvider: AiProvider = rawProvider === 'agent-platform' ? 'agent-platform' : 'gemini';
       const restoreKeyStorage = restoredProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
       const savedKey = localStorage.getItem(restoreKeyStorage);
-      const savedModel = localStorage.getItem('selected_model');
+      const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
       if (savedKey) {
         initializeGeminiChat(savedKey, savedModel || undefined, restoredProvider);
         // Khôi phục history SAU khi init (vì init reset history)
@@ -696,12 +750,14 @@ Kết thúc phần dàn ý, viết thêm dòng:
       // Flush cuối
       setState(prev => ({ ...prev, fullDocument: generatedText }));
 
+      setFallbackNotice(null);
       setState(prev => ({ ...prev, isStreaming: false }));
 
     } catch (error: any) {
+      setFallbackNotice(null);
       const errorType = parseApiError(error);
-      if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
-        const rotation = currentProvider === 'agent-platform' ? agentPlatformApiKeyManager.markKeyError(apiKey, errorType) : apiKeyManager.markKeyError(apiKey, errorType);
+      if (currentProvider === 'gemini' && (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT')) {
+        const rotation = apiKeyManager.markKeyError(apiKey, errorType);
         if (rotation.success && rotation.newKey) {
           console.log(`🔄 Tự động xoay key: ${rotation.message}`);
           setApiKey(rotation.newKey);
@@ -1124,11 +1180,13 @@ Chúc mừng bạn đã hoàn thành bản mô tả sáng kiến!`,
         }
       }
 
+      setFallbackNotice(null);
       setState(prev => ({ ...prev, isStreaming: false }));
 
     } catch (error: any) {
+      setFallbackNotice(null);
       const errorType = parseApiError(error);
-      if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
+      if (currentProvider === 'gemini' && (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT')) {
         const rotation = apiKeyManager.markKeyError(apiKey, errorType);
         if (rotation.success && rotation.newKey) {
           console.log(`🔄 Tự động xoay key: ${rotation.message}`);
@@ -1500,6 +1558,14 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
           <p className="text-xs text-blue-700 font-medium">✨ Trợ lý viết Sáng kiến thông minh</p>
         </div>
 
+        {/* Fallback Notice Banner */}
+        {fallbackNotice && (
+          <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800 shadow-sm">
+            <Loader2 size={16} className="animate-spin text-amber-600 flex-shrink-0" />
+            <span>{fallbackNotice}</span>
+          </div>
+        )}
+
         {state.error && (() => {
           const errorInfo = getFriendlyErrorMessage({ message: state.error });
           return (
@@ -1542,23 +1608,25 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 {state.step > GenerationStep.INPUT_FORM && (
                   <button
                     onClick={() => {
-                      const rotation = apiKeyManager.rotateToNextKey('manual_retry');
                       let keyToUse = apiKey;
-                      if (rotation.success && rotation.newKey) {
-                        keyToUse = rotation.newKey;
-                        setApiKey(keyToUse);
-                        localStorage.setItem('gemini_api_key', keyToUse);
-                      } else {
-                        apiKeyManager.resetAllKeys();
-                        const freshKey = apiKeyManager.getActiveKey();
-                        if (freshKey) {
-                          keyToUse = freshKey;
+                      if (currentProvider === 'gemini') {
+                        const rotation = apiKeyManager.rotateToNextKey('manual_retry');
+                        if (rotation.success && rotation.newKey) {
+                          keyToUse = rotation.newKey;
                           setApiKey(keyToUse);
                           localStorage.setItem('gemini_api_key', keyToUse);
+                        } else {
+                          apiKeyManager.resetAllKeys();
+                          const freshKey = apiKeyManager.getActiveKey();
+                          if (freshKey) {
+                            keyToUse = freshKey;
+                            setApiKey(keyToUse);
+                            localStorage.setItem('gemini_api_key', keyToUse);
+                          }
                         }
                       }
                       setState(prev => ({ ...prev, error: null }));
-                      initializeGeminiChat(keyToUse, selectedModel);
+                      initializeGeminiChat(keyToUse, selectedModel, currentProvider);
                       const savedHistory = getChatHistory();
                       if (savedHistory.length > 0) {
                         setChatHistory(savedHistory);

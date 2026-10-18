@@ -1,37 +1,57 @@
 
 export type AiProvider = 'gemini' | 'agent-platform';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const MODEL_NAME = DEFAULT_GEMINI_MODEL;
+
+export const GEMINI_MODEL_STORAGE_KEY = 'gemini_model_id_v38';
+export const LEGACY_GEMINI_MODEL_STORAGE_KEY = 'GEMINI_MODEL_ID';
+
 export const AGENT_PLATFORM_MODELS = [
     'gemini-2.5-flash',
-    'gemini-2.5-pro'
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+    'gemini-3.1-pro-preview'
 ];
 
 export const AGENT_PLATFORM_FALLBACK_MODELS = [
     'gemini-2.5-flash',
-    'gemini-2.5-pro'
+    'gemini-2.5-flash-lite'
 ];
-
-export const MODEL_NAME = 'gemini-3.5-flash';
 
 // Thứ tự fallback: nếu model đang chọn lỗi, tự động thử các model khác theo thứ tự này
 export const FALLBACK_MODELS = [
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
     'gemini-3.5-flash',
-    'gemini-3-flash-preview',
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-3.1-pro-preview'
+    'gemini-2.5-flash'
 ];
 
 // Thông tin hiển thị cho các model AI
 export const MODEL_INFO: Record<string, { name: string; description: string; isDefault?: boolean }> = {
-    'gemini-3.5-flash': {
-        name: 'Gemini 3.5 Flash',
-        description: 'Ổn định, mạnh và tối ưu cho tác vụ dài',
+    'gemini-3.8-flash': {
+        name: 'Gemini 3.8 Flash',
+        description: 'Mới nhất, tốc độ cao, chất lượng vượt trội (Khuyên dùng)',
         isDefault: true
     },
-    'gemini-3-flash-preview': {
-        name: 'Gemini 3 Flash',
-        description: 'Preview, hiệu quả cho tác vụ đa phương thức'
+    'gemini-3.7-flash': {
+        name: 'Gemini 3.7 Flash',
+        description: 'Dự phòng ưu tiên #2, ổn định và mạnh mẽ'
+    },
+    'gemini-3.5-flash-lite': {
+        name: 'Gemini 3.5 Flash-Lite',
+        description: 'Nhẹ, nhanh, tiết kiệm quota và chịu tải cao'
+    },
+    'gemini-3.6-flash': {
+        name: 'Gemini 3.6 Flash',
+        description: 'Cân bằng hiệu năng và độ chính xác'
+    },
+    'gemini-3.5-flash': {
+        name: 'Gemini 3.5 Flash',
+        description: 'Ổn định, mạnh và tối ưu cho tác vụ dài'
     },
     'gemini-3.1-flash-lite': {
         name: 'Gemini 3.1 Flash-Lite',
@@ -39,15 +59,19 @@ export const MODEL_INFO: Record<string, { name: string; description: string; isD
     },
     'gemini-2.5-flash': {
         name: 'Gemini 2.5 Flash',
-        description: 'Ổn định, tốc độ cao'
+        description: 'Ổn định cao, tương thích rộng'
     },
-    'gemini-3.1-pro-preview': {
-        name: 'Gemini 3.1 Pro Preview',
-        description: 'Mạnh mẽ cho phân tích phức tạp'
+    'gemini-2.5-flash-lite': {
+        name: 'Gemini 2.5 Flash-Lite',
+        description: 'Nhanh, nhẹ và ổn định (Agent Platform)'
     },
     'gemini-2.5-pro': {
         name: 'Gemini 2.5 Pro',
-        description: 'Mạnh mẽ nhất cho tác vụ phức tạp (Agent Platform)'
+        description: 'Mạnh mẽ cho phân tích chuyên sâu (Agent Platform)'
+    },
+    'gemini-3.1-pro-preview': {
+        name: 'Gemini 3.1 Pro Preview',
+        description: 'Mô hình Pro thế hệ 3 cho tác vụ phức tạp (Agent Platform)'
     }
 };
 
