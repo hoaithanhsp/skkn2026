@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Lock, ArrowRight, ShieldCheck, User } from 'lucide-react';
+import { Lock, Info, User } from 'lucide-react';
 import { Button } from './Button';
-import { accounts } from '../data/accounts';
+import { verifyLogin } from '../services/auth';
 
 interface LockScreenProps {
-  onLogin: (username: string) => void;
+  // token: mã phiên hợp lệ (mã băm tài khoản)
+  onLogin: (token: string) => void;
 }
 
 export const LockScreen: React.FC<LockScreenProps> = ({ onLogin }) => {
@@ -20,19 +21,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onLogin }) => {
     setIsLoading(true);
     setError('');
 
-    // Fake loading delay for realism
-    setTimeout(() => {
-      const account = accounts.find(
-        (acc) => acc.username === username && acc.password === password
-      );
-
-      if (account) {
-        onLogin(account.username);
-      } else {
-        setError('Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng thử lại.');
-        setIsLoading(false);
-      }
-    }, 800);
+    const token = verifyLogin(username, password);
+    if (token) {
+      onLogin(token);
+    } else {
+      setError('Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng thử lại.');
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -63,6 +58,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onLogin }) => {
                   onChange={(e) => setUsername(e.target.value)}
                   className="block w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-sky-500 focus:border-sky-500 transition-colors text-base"
                   placeholder="Nhập tên đăng nhập"
+                  autoComplete="username"
                   autoFocus
                 />
               </div>
@@ -83,6 +79,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onLogin }) => {
                   onChange={(e) => setPassword(e.target.value)}
                   className="block w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-sky-500 focus:border-sky-500 transition-colors text-base tracking-widest"
                   placeholder="••••••••"
+                  autoComplete="current-password"
                 />
               </div>
             </div>
@@ -94,8 +91,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onLogin }) => {
             )}
 
             <p className="text-xs text-gray-400 flex items-center gap-1">
-              <ShieldCheck size={12} />
-              Kết nối an toàn được mã hóa
+              <Info size={12} />
+              Tài khoản do quản trị viên cấp. Không dùng lại mật khẩu của tài khoản khác.
             </p>
 
             <Button

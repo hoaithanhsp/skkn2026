@@ -1,18 +1,18 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { UserInfo, SKKNTemplate, SKKNSection, TitleAnalysisResult } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { UserInfo, SKKNTemplate, TitleAnalysisResult } from '../types';
 import { Button } from './Button';
-import { InputWithHistory, TextareaWithHistory } from './InputWithHistory';
+import { InputWithHistory } from './InputWithHistory';
 import { saveFormToHistory } from '../services/inputHistory';
 import { HIGHER_ED_LEVELS, HIGHER_ED_GRADES } from '../constants';
-import { analyzeDocumentForSKKN, extractSKKNStructure, analyzeTitleSKKN } from '../services/geminiService';
+import { analyzeDocumentForSKKN, extractSKKNStructure, analyzeTitleSKKN, TEMPLATE_STRUCTURE_CHAR_LIMIT } from '../services/geminiService';
 import TitleAnalysisPanel from './TitleAnalysisPanel';
-import { BookOpen, School, GraduationCap, PenTool, MapPin, Calendar, Users, Cpu, Target, Monitor, FileUp, Sparkles, ClipboardPaste, Loader2, FileText, Search, X, CheckCircle, List, Save, Phone, Building2, User } from 'lucide-react';
+import { BookOpen, School, GraduationCap, PenTool, MapPin, Calendar, Users, Cpu, Target, Monitor, FileUp, Sparkles, ClipboardPaste, Loader2, FileText, Search, X, CheckCircle, Save, Phone, Building2, User } from 'lucide-react';
 import * as mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 
-// Define worker source for PDF.js
-// Using a CDN to avoid complex build configuration for web workers in standard Vite setups
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js`;
+// Worker PDF.js đóng gói cùng ứng dụng (đúng phiên bản thư viện, không phụ thuộc CDN, hợp CSP worker-src 'self')
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface Props {
   userInfo: UserInfo;
@@ -95,7 +95,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
   useEffect(() => {
     try {
       sessionStorage.setItem('skkn_ref_file_names', JSON.stringify(refFileNames));
-    } catch (e) { /* ignore */ }
+    } catch { /* ignore */ }
   }, [refFileNames]);
 
   // Trích xuất text từ PDF - hỗ trợ file lớn bằng cách xử lý theo batch
@@ -272,7 +272,18 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
 
   // Handle SKKN Template Upload - Tự động trích xuất cấu trúc
   const [isExtractingStructure, setIsExtractingStructure] = useState(false);
-  const [parsedTemplate, setParsedTemplate] = useState<SKKNTemplate | null>(null);
+  const [templateNotice, setTemplateNotice] = useState<{ type: 'info' | 'warning'; text: string } | null>(null);
+
+  // Cấu trúc mẫu lấy từ userInfo (được giữ khi quay lại form hoặc khôi phục phiên)
+  const parsedTemplate = useMemo<SKKNTemplate | null>(() => {
+    if (!userInfo.customTemplate) return null;
+    try {
+      const template: SKKNTemplate = JSON.parse(userInfo.customTemplate);
+      return Array.isArray(template.sections) && template.sections.length > 0 ? template : null;
+    } catch {
+      return null;
+    }
+  }, [userInfo.customTemplate]);
 
   const handleTemplateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -284,7 +295,8 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
     }
 
     setIsProcessingTemplateFile(true);
-    setParsedTemplate(null); // Reset template khi upload file mới
+    setTemplateNotice(null);
+    onChange('customTemplate' as keyof UserInfo, ''); // Bỏ cấu trúc của mẫu cũ
     setFileProgress(`Đang đọc mẫu ${file.name} (${(file.size / 1024 / 1024).toFixed(1)}MB)...`);
     try {
       const arrayBuffer = await file.arrayBuffer();
@@ -307,35 +319,39 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
         });
       }
 
-      if (extractedText.trim()) {
-        onChange('skknTemplate', extractedText);
-        setTemplateFileName(file.name);
+      if (!extractedText.trim()) {
+        setTemplateNotice({ type: 'warning', text: 'Không đọc được chữ trong file mẫu (có thể là PDF dạng ảnh scan). Hãy dùng file Word hoặc PDF có chữ.' });
+        return;
+      }
 
-        // TỰ ĐỘNG TRÍCH XUẤT CẤU TRÚC NếU CÓ API KEY
-        if (apiKey) {
-          setIsExtractingStructure(true);
-          try {
-            const sections = await extractSKKNStructure(apiKey, extractedText, selectedModel);
+      onChange('skknTemplate', extractedText);
+      setTemplateFileName(file.name);
 
-            if (sections.length > 0) {
-              const customTemplate: SKKNTemplate = {
-                name: file.name,
-                sections,
-                rawContent: extractedText
-              };
-              onChange('customTemplate', JSON.stringify(customTemplate) as any);
-              setParsedTemplate(customTemplate);
-              console.log(`✅ Đã trích xuất ${sections.length} mục từ mẫu SKKN`);
-            } else {
-              console.log('⚠️ Không trích xuất được cấu trúc - sẽ dùng mẫu chuẩn');
-            }
-          } catch (structureError) {
-            console.error('Lỗi trích xuất cấu trúc:', structureError);
-            // Không hiển thị lỗi cho user - fallback về mẫu chuẩn
-          } finally {
-            setIsExtractingStructure(false);
-          }
+      if (!apiKey) {
+        setTemplateNotice({ type: 'info', text: 'Chưa có API Key nên chưa trích xuất cấu trúc mục; AI sẽ đọc toàn văn mẫu khi lập dàn ý.' });
+        return;
+      }
+
+      // TỰ ĐỘNG TRÍCH XUẤT CẤU TRÚC
+      setIsExtractingStructure(true);
+      setFileProgress('Đang trích xuất cấu trúc mục từ mẫu...');
+      try {
+        const sections = await extractSKKNStructure(apiKey, extractedText, selectedModel);
+        if (sections.length > 0) {
+          const customTemplate: SKKNTemplate = {
+            name: file.name,
+            sections,
+            rawContent: extractedText
+          };
+          onChange('customTemplate', JSON.stringify(customTemplate) as any);
+          setTemplateNotice(extractedText.length > TEMPLATE_STRUCTURE_CHAR_LIMIT
+            ? { type: 'warning', text: `Mẫu dài ${extractedText.length.toLocaleString('vi-VN')} ký tự; AI chỉ đọc ${TEMPLATE_STRUCTURE_CHAR_LIMIT.toLocaleString('vi-VN')} ký tự đầu để trích xuất. Hãy đối chiếu danh sách mục bên dưới với mẫu gốc.` }
+            : null);
+        } else {
+          setTemplateNotice({ type: 'warning', text: 'Không trích xuất được cấu trúc mục; AI sẽ đọc toàn văn mẫu khi lập dàn ý. Bạn có thể tải lại hoặc thử model khác.' });
         }
+      } finally {
+        setIsExtractingStructure(false);
       }
     } catch (error) {
       console.error("Error reading template file:", error);
@@ -356,7 +372,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
     try {
       sessionStorage.removeItem('skkn_ref_docs');
       sessionStorage.removeItem('skkn_ref_file_names');
-    } catch (e) { /* ignore */ }
+    } catch { /* ignore */ }
   };
 
   // Clear template
@@ -364,7 +380,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
     onChange('skknTemplate', '');
     onChange('customTemplate' as keyof UserInfo, '');
     setTemplateFileName('');
-    setParsedTemplate(null);
+    setTemplateNotice(null);
   };
 
   // Hàm phân tích tài liệu tham khảo bằng AI
@@ -943,6 +959,108 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
               </div>
             )}
           </div>
+
+          {/* Mẫu SKKN của Sở/Phòng: AI lập dàn ý theo đúng cấu trúc mục của mẫu */}
+          <div className="mt-4 bg-indigo-50/60 p-4 rounded-lg border border-indigo-200 relative">
+            {(isProcessingTemplateFile || isExtractingStructure) && (
+              <div className="absolute inset-0 bg-white/80 flex items-center justify-center z-10 backdrop-blur-sm rounded-lg">
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="w-8 h-8 text-indigo-600 animate-spin" />
+                  <p className="text-sm font-medium text-indigo-700">{fileProgress || 'Đang xử lý mẫu SKKN...'}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-between items-start mb-3 gap-2">
+              <label className="text-sm font-semibold text-gray-700">
+                Mẫu SKKN của Sở/Phòng GD&amp;ĐT (nếu có):
+                <span className="block text-xs font-normal text-gray-500 mt-0.5">AI sẽ lập dàn ý theo đúng các mục của mẫu thay cho mẫu chuẩn.</span>
+              </label>
+              <div className="flex gap-2 flex-shrink-0">
+                {userInfo.skknTemplate && (
+                  <button
+                    type="button"
+                    onClick={clearTemplate}
+                    className="text-xs font-semibold text-red-600 bg-red-50 px-2 py-1 rounded hover:bg-red-100 transition-colors border border-red-100"
+                  >
+                    Xóa
+                  </button>
+                )}
+                <input
+                  type="file"
+                  ref={templateFileInputRef}
+                  onChange={handleTemplateUpload}
+                  className="hidden"
+                  accept=".pdf,.docx,.txt"
+                  aria-label="Tải lên mẫu SKKN"
+                />
+                <button
+                  type="button"
+                  onClick={() => templateFileInputRef.current?.click()}
+                  disabled={isProcessingTemplateFile || isExtractingStructure}
+                  className="text-xs font-semibold text-indigo-600 bg-white px-2 py-1 rounded hover:bg-indigo-100 transition-colors flex items-center gap-1 border border-indigo-200 disabled:opacity-50"
+                >
+                  <FileUp size={12} /> {userInfo.skknTemplate ? 'Tải mẫu khác' : 'Tải lên mẫu'}
+                </button>
+              </div>
+            </div>
+
+            {templateNotice && (
+              <p className={`mb-2 p-2 rounded text-xs border ${templateNotice.type === 'warning' ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-sky-50 border-sky-200 text-sky-800'}`}>
+                {templateNotice.type === 'warning' ? '⚠️ ' : 'ℹ️ '}{templateNotice.text}
+              </p>
+            )}
+
+            {userInfo.skknTemplate ? (
+              <div className="space-y-2">
+                <p className="text-xs text-gray-600 flex items-center gap-1">
+                  <FileText size={12} className="text-indigo-600" />
+                  <span className="font-medium">{templateFileName || parsedTemplate?.name || 'Mẫu đã tải'}</span>
+                  <span className="text-gray-400">· {userInfo.skknTemplate.length.toLocaleString('vi-VN')} ký tự</span>
+                </p>
+
+                {parsedTemplate ? (
+                  <div className="bg-white rounded border border-indigo-100 p-2">
+                    <p className="text-xs font-semibold text-indigo-800 mb-1 flex items-center gap-1">
+                      <CheckCircle size={12} /> Đã trích xuất {parsedTemplate.sections.length} mục — AI sẽ lập dàn ý theo cấu trúc này:
+                    </p>
+                    <ul className="max-h-40 overflow-y-auto text-[11px] text-gray-700 space-y-0.5">
+                      {parsedTemplate.sections.map((section, index) => (
+                        <li key={`${section.id}-${index}`} style={{ paddingLeft: `${Math.max(0, section.level - 1) * 12}px` }}>
+                          {section.level === 1 ? <strong>{section.title}</strong> : section.title}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-500 italic">Chưa có cấu trúc mục — AI sẽ đọc toàn văn mẫu khi lập dàn ý.</p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleAnalyzeTemplate}
+                  disabled={isAnalyzingTemplate || !apiKey}
+                  className="w-full text-xs font-semibold text-indigo-700 bg-white px-3 py-2 rounded-lg hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 border border-indigo-200 transition-colors"
+                >
+                  {isAnalyzingTemplate ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      Đang phân tích mẫu...
+                    </>
+                  ) : (
+                    <>
+                      <Search size={14} />
+                      🔍 Phân tích yêu cầu của mẫu bằng AI
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-500 text-center py-2">
+                Chưa có mẫu — ứng dụng dùng mẫu Bản mô tả sáng kiến chuẩn (I, II, III.1–III.4).
+              </p>
+            )}
+          </div>
         </div>
 
         {/* SECTION 4: SPECIAL REQUIREMENTS */}
@@ -969,12 +1087,12 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
                 name="pageLimit"
                 value={userInfo.pageLimit || ''}
                 onChange={(e) => onChange('pageLimit', e.target.value === '' ? '' : parseInt(e.target.value) as any)}
-                placeholder="VD: 25, 30..."
-                min={1}
-                max={200}
+                placeholder="10"
+                min={3}
+                max={60}
                 className="w-24 p-2 border border-purple-200 rounded-lg text-sm focus:ring-purple-500 focus:border-purple-500 bg-white text-center"
               />
-              <span className="text-xs text-gray-500">(Để trống nếu không giới hạn)</span>
+              <span className="text-xs text-gray-500">(Số trang Phần II–III.4; để trống = 10 trang. Mẫu Bản mô tả sáng kiến thường quy định 8–12 trang)</span>
             </div>
 
             {/* 1b. Số lượng giải pháp */}

@@ -4,8 +4,10 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { Edit, Save, X, FileText } from 'lucide-react';
-import { Button } from './Button';
 import { fixVietnameseCapitalization } from '../services/textProcessor';
+
+const splitTableRow = (row: string): string[] =>
+  row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
 
 /**
  * Lightweight: Chỉ hiển thị phần cuối document khi đang streaming
@@ -66,7 +68,7 @@ function StreamingPreview({ content }: { content: string }) {
                 continue;
               }
               // Lọc dòng text đồng ý / chỉnh sửa đứng riêng
-              if (/^\s*[✅✏️]\s*(Đồng ý dàn ý|Bạn có thể\s*CHỈNH SỬA|Bạn có thể chỉnh sửa)/i.test(trimmed)) {
+              if (/^\s*(?:✅|✏️?)\s*(Đồng ý dàn ý|Bạn có thể\s*CHỈNH SỬA|Bạn có thể chỉnh sửa)/iu.test(trimmed)) {
                 hasOutlineConfirmation = true;
                 i++;
                 continue;
@@ -80,23 +82,23 @@ function StreamingPreview({ content }: { content: string }) {
               // Nhóm các dòng bảng liên tiếp → render HTML table
               if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
                 const tableRows: string[][] = [];
-                let hasSeparator = false;
                 while (i < lines.length && lines[i].trim().startsWith('|')) {
                   const row = lines[i].trim();
                   // Bỏ dòng separator (|---|---|)
                   if (/^\|[\s\-:]+\|/.test(row) && row.replace(/[\s|\-:]/g, '').length === 0) {
-                    hasSeparator = true;
                     i++;
                     continue;
                   }
-                  const cells = row.split('|').map(c => c.trim()).filter(c => c);
-                  if (cells.length > 0) tableRows.push(cells);
+                  // Giữ ô rỗng để không lệch cột; chỉ bỏ phần trước | đầu và sau | cuối
+                  const cells = splitTableRow(row);
+                  if (cells.some(c => c)) tableRows.push(cells);
                   i++;
                 }
                 if (tableRows.length > 0) {
                   elements.push(
                     <div key={`table-${i}`} className="my-3 overflow-x-auto">
                       <table className="w-full border-collapse border border-gray-400 text-sm">
+                        <tbody>
                         {tableRows.map((row, ri) => (
                           <tr key={ri} className={ri === 0 ? 'bg-sky-100 font-semibold' : ri % 2 === 0 ? 'bg-gray-50' : ''}>
                             {row.map((cell, ci) => (
@@ -108,6 +110,7 @@ function StreamingPreview({ content }: { content: string }) {
                             ))}
                           </tr>
                         ))}
+                        </tbody>
                       </table>
                     </div>
                   );
@@ -178,8 +181,10 @@ function formatContent(text: string): string {
   let cleanedText = text;
   // Đường kẻ trang trí (━━━, ─────, ═════)
   cleanedText = cleanedText.replace(/^[━─═]{5,}\s*$/gm, '');
-  // Hộp thoại viền (┌─┐ ... └─┘)
-  cleanedText = cleanedText.replace(/┌[─]+┐[\s\S]*?└[─]+┘/g, '');
+  // Hộp thoại viền (┌─┐ ... └─┘) — chỉ xoá hộp ngắn chứa lời nhắc xác nhận, không xoá khung nội dung khác
+  cleanedText = cleanedText.replace(/┌─+┐(?:\n[^\n]*){0,8}?\n[^\n]*└─+┘/g, (box) =>
+    /Đồng ý|Chỉnh sửa|CHỈNH SỬA/.test(box) ? '' : box
+  );
   // Dòng viền đơn lẻ
   cleanedText = cleanedText.replace(/^[┌┐└┘│─━═╔╗╚╝║\s]+$/gm, '');
   // Xác nhận / hộp thoại đồng ý
@@ -240,14 +245,12 @@ function formatContent(text: string): string {
   const result = segments.map(segment => {
     if (segment.isTable) return segment.content;
 
+    // Chỉ tách dòng khi nhãn bước/trạm/gạch đầu dòng đứng SAU dấu kết câu — không bẻ câu giữa đoạn
+    // (ví dụ "...năm 2024. Thực tế" hay "thực hiện qua Bước 2: ..." phải giữ nguyên)
     let content = segment.content;
-    content = content.replace(/([^\n])\s*(•\s*Bước\s+\d+)/gi, '$1\n\n$2');
-    content = content.replace(/([^\n])\s*(Bước\s+\d+\s*:)/gi, '$1\n\n$2');
-    content = content.replace(/([^\n•])\s*•\s+/g, '$1\n\n• ');
-    content = content.replace(/([^\n\d])\s+(\d+\.\s+[A-ZĐ])/g, '$1\n\n$2');
-    content = content.replace(/([^\n])\s*(Trạm\s+\d+\s*:)/gi, '$1\n\n$2');
-    content = content.replace(/([^\n])\s+(\d+\.\d+\.?\s+[A-ZĐ])/g, '$1\n\n$2');
-    content = content.replace(/\.(\s{2,})([A-ZĐÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ])/g, '.\n\n$2');
+    content = content.replace(/([.!?:;])[ \t]+((?:•\s*)?Bước\s+\d+\s*:)/g, '$1\n\n$2');
+    content = content.replace(/([.!?:;])[ \t]+(Trạm\s+\d+\s*:)/g, '$1\n\n$2');
+    content = content.replace(/([.!?:;])[ \t]+•\s+/g, '$1\n\n• ');
     content = content.replace(/\n{4,}/g, '\n\n\n');
     return content;
   }).join('');
@@ -268,10 +271,6 @@ export const DocumentPreview: React.FC<Props> = ({ content, onUpdate, isEditable
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!isEditing) setTempContent(content);
-  }, [content, isEditing]);
-
   const handleSave = () => {
     if (onUpdate) onUpdate(tempContent);
     setIsEditing(false);
@@ -286,6 +285,8 @@ export const DocumentPreview: React.FC<Props> = ({ content, onUpdate, isEditable
     if (isEditing) {
       handleCancel();
     } else {
+      // Bắt đầu sửa từ nội dung mới nhất
+      setTempContent(content);
       setIsEditing(true);
       setTimeout(() => {
         if (textareaRef.current) {
@@ -298,19 +299,20 @@ export const DocumentPreview: React.FC<Props> = ({ content, onUpdate, isEditable
 
   // Format + chuẩn hóa viết hoa khi KHÔNG streaming
   // Dùng debounce thay vì useMemo để tránh block main thread trên document lớn (>30KB)
-  const [formattedContent, setFormattedContent] = useState(content);
+  // Khi streaming, StreamingPreview hiển thị trực tiếp nên không cần format.
+  const [formatted, setFormatted] = useState<{ source: string; text: string }>({ source: '', text: '' });
 
   useEffect(() => {
-    if (isStreaming) {
-      setFormattedContent(content);
-      return;
-    }
+    if (isStreaming) return;
     // Debounce 100ms: cho phép main thread render trước, xử lý formatting sau
     const timer = setTimeout(() => {
-      setFormattedContent(fixVietnameseCapitalization(formatContent(content)));
+      setFormatted({ source: content, text: fixVietnameseCapitalization(formatContent(content)) });
     }, 100);
     return () => clearTimeout(timer);
   }, [content, isStreaming]);
+
+  // Bản format cũ không còn khớp nội dung → tạm hiện nội dung gốc cho tới khi format xong
+  const formattedContent = formatted.source === content ? formatted.text : content;
 
   return (
     <div className="bg-white shadow-xl rounded-xl border border-gray-200 min-h-[600px] h-full overflow-hidden flex flex-col relative">

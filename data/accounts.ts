@@ -1,397 +1,219 @@
-// File tài khoản đăng nhập - Thêm/xóa tài khoản tại đây
-export const accounts = [
-    { username: "admin", password: "admin123", name: "Quản trị viên" },
-    { username: "duonghangdtntls@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vanhoahd91@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thamktd81@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phamthithuhuonghp8@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "VIPKIMCUONG", password: "123456", name: "GV" },
-    { username: "anhtuyet195@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenquocvuongthpt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "linhhienbg@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tranthimylinh151174@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phamdohieuhb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuyhang.tyhntn14@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tuthungoc2203@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "xiengng@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "0345tung@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "uyennhi.edu.vn@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hongnhungdm@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trivvt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuthuyntl26@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "luanvuthptnguyenvancu.edu.vn@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Nguyenthanhtrung032018@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenhoa06192@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "mr.ducletrong@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "haivy.peyaki03@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "jostoanle@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "torangdaylipc1@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngocthptgialoc@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nhungphamphys@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "petnguyenhoang@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "saobang226@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "caothithuong83@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huynhthisam25@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "baubinna@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huong12shh2012@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "slowsoftst@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Geksor81gl@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thanhdien24@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngoctramanh121@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "bong27012022@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ledung07111983@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "freelife0510@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vuthiha0406@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hakesat@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "buihoai1908@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Lethidiep1204@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Viphuong100494hpu2@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuythptvc@vinhcuu.edu.vn", password: "SKKN100", name: "GV" },
-    { username: "nguyenthihang.tnt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuha.thptchilinh@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Minhphuong16895@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "quynhchuot74@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hasonha75@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tranthihongnhung911@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Hunghong.vova@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "minhtrang", password: "SKKN100", name: "GV" },
-    { username: "khoahoctunhien92@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Buihuusonkx@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lequangxe@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "camtran285@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hienluongcb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phamthithuhuonghp8@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "giangluong5393@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huongnhien0912@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Caothithanhhoai44@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thanhthuy07111990@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hanggautp1994@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Phamthikimhoanai@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trung.tanhung@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "xuandinhtdt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phamthiquyen1989ng@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "minhtuk4@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tichmai99@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tvthanh.gpt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenthihuyen2988@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Thuyduyencms@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ntphucthao@gmail.com", password: "SKKN100", displayName: "GV" },
-    { username: "duyen.phamngoc7489@gmail.com", password: "SKKN100", displayName: "GV" },
-    { username: "hieumanhdoan@gmail.com", password: "SKKN100", displayName: "GV" },
-    { username: "nhung42kt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nlv232.nk@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "photonbmt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lananh291083@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "quockieng111996@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nhuquynhpm82@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thanhthuy06111988@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoangchaungo205@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tampt.ktd@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoangtrangnvx@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "truonghau2410@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "khuyenxitrum1996@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "quanmocb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoaquyen238@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "khuyenxitrum1996@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "quanmocb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoaquyen238@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nongthtu.c3bache@quangninh.edu.vn", password: "SKKN100", name: "GV" },
-    { username: "nguyenphuongnhi1807@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phuongthao180598@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "daominhtrungvn@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lyminhtrandk@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trangh30.2704@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Buihuusonkx@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vhhung3933@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "longphuc0203@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hadayhoc2@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lethiphuongha030980@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Thuhang86cva@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "soccoi222@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huonglyhbt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngocgiauelf@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoanghac2dv@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vkha.thcstb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trong89.bio@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "luongthibichvan150889@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "minhduykh79@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "sori.vo1999@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huong.cntt2021@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenthu25071989@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "bebig6288@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Nguyenchidung1306@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Viethungnvmt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tamlm@thptduongminhchau.edu.vn", password: "SKKN100", name: "GV" },
-    { username: "ngtanh.hucfl1@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "haulinh1711@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenvandienvqgumt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thaothao7719@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huynhbaodang.py@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trieuhavanb@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "kieutrangpham88@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trananhtuuyen@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trang2112hd@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Aoan16287@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngochieuthuy32@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "haiyenvananh.hpu2@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Leminhhieu9899@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phamhuulinh8787@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phi.tt13.h27@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phanhaingocminh@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "minhtamthlbd@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tkhung.c3ngtu@khanhhoa.edu.vn", password: "SKKN100", name: "GV" },
-    { username: "phamthiphuongle@hatinh.edu.vn", password: "SKKN100", name: "GV" },
-    { username: "rindythao95@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "khoatranhcm1994@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngockhanh301hp@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenhuongthptbr@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ckhechag@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nghiatrnvan@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vuhangmnad@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Belam088@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Dothihuonglanqwe@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "h.quynhpham15@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "dinhphuongthaogvth@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "theducsp@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trungtruonglechan@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nhantam.nhan@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phuongbang2108@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Bqt.thehetre@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "dn444034@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tranthuytrang76xp@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tientuandmc@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "dotanlocldst@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "bachtrang.sptoan@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Geksor81gl@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tkzm4932@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lamphong1989@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ngocduc.2471992@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lephutuangtcc@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nthikimxuyen24@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huynhphuc171207@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "vantran0601@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenhien21022020@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyentruong.ntkg@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenminhtuls@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hongthuyw88@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thanhdieukt27691@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuyhoaiagrai@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Hatranghm2@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "chutrinhtayninh@gmail.com", password: "SKKN100", name: "Chu Lan Trinh" },
-    { username: "mr.ducletrong@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thuhangls11988@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "photonbmt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "viet2903edu@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "diemthuan.truongtanthuan@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nhuthaovt270914@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "dangtranbinh123@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "phongc3vvk@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "trinhdem12888@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "congtyhungvuong2016@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "thiennghia4102011@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoangnhancva86@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenthao7983@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenthom8686p@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hoaithuong.lotus1@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ntntuyet0281@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hunglekieu@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huong.trieumai@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lepham272025@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nganhuynh181983@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "chulinhchitihon@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "aubinhdinh2023@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Anhnguyet166@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenthanh.k31@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ptttoan2010@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenmai0989kt@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyethong.101988@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "mcuongvt82@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "duongminhtt1@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "tuongvi110589@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nguyenquangloc.td@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lethanhxuantukiet@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "lebaochau18042005@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "huonggiangpc89@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "dinhvidongthanh@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Buihuusonkx@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "ducanhhagi45@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "khacnam90@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "nthanhthao1012@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Hoangha220488@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "linh.tonghoang@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "hiennt.thcshd@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Yensinhmk2009@gmail.com", password: "SKKN100", name: "GV" },
-    { username: "Xhuong91@gmail.com", password: "SKKN100", name: "Nguyễn Thị Xuân Hương" },
-    { username: "giaovien", password: "gv2025", name: "Giáo viên" },
-];
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+// Danh sách tài khoản đăng nhập — CHỈ lưu mã băm SHA-256(salt + tên đăng nhập + mật khẩu).
+// Không ghi email/mật khẩu dạng chữ vào đây. Thêm tài khoản: node scripts/hash-account.mjs <tên đăng nhập> <mật khẩu>
+// Xóa tài khoản: chạy lệnh trên với đúng tài khoản cần xóa rồi xóa dòng mã băm trùng khớp.
+export const ACCOUNT_HASHES: ReadonlySet<string> = new Set([
+    '2b24485b89d855ad3b5793bf964c4e1838048421c2ccb98f98b9c3cff03bd3ee',
+    '29773ec28ad147215a9a50431b33391dc9939592542f9c068a96fb9c36cfa3e7',
+    '6374aa012ea97b4019a83240896b12dada886feb6ea6f9bd5a58d0766961dfe0',
+    '66cfee3049ee03c4a69a426ecbf7de2adc7733cd3eaef6ded46cd60fe1eb28f0',
+    '4f142172efc25cb42462ab312b7f3c584e19a7d6e0c3ca9d3611a58b2c7973ae',
+    '803a66428477101fef5c9eb25bd3b6bb38885d8a8137a3ade28d83ef35f211a0',
+    'f935d34a7b73c88e62ad2708fb12170cae0138c6b18b1f7df14aaca71a9880ee',
+    '7e94838fe47c42761974aa2009b3bfb0bd512453957b348aa203b39570e886e3',
+    '3a2e4087279b9176f32af6eeb43f957121d73fc6ae494438d8a2c7f95febe457',
+    'e8215e20eb0a2230cde034a81eab0898a7431292a45de085a00ba61fd42c3afd',
+    '0820e3427d0f66f4ab7a4037adf3af6d63823372df447ec69a821550355a2ce0',
+    'fb255dd1caa3a7343cbbaec599acaa66b68c9e6c52c778411f6593ef855d44de',
+    'c28848277b555a80fd8b1a0d2c9051f2064d53cf005f27a5937612df78c1efaf',
+    '2c705734f1a0d988c24953dcf3d4cb45111d3d9ace4b05221627d9d1173f84bb',
+    'e45aab955f06724ee4006ea5b1f6b326c06a53578755d02a9edb47c34647b059',
+    '07b472a2e161e24ad8e91a43c5ec5c36085408d6e6bd732d2e11440a9f928edc',
+    '9456bbcf9470995f96988763d8207f3fa62888a72b2d0a580196fc3e03f93413',
+    'c9424bd8149ed021a5e0128c514e2c7aea42da1082bc6e1eab7461c8f45ff2ee',
+    '385ab3f39178a5d4fc52da716b67134df8ca949d916896dc513b090eeab4a9eb',
+    '19704598b0a55463ab00cb2e0075a1b5c55f491c0eb433fff62a236b3061e221',
+    'fe933fc05d245f70ff031275c944932c9f129f6d407c6b08173df5626f63d2ce',
+    'e2863d49080f57a4fdc4a3069997665a20676b88c7044339e9863fbbcb981719',
+    '9d3d30ddd59c5adbe745a89a14872519caec23d2cfad740d135e105a6501e281',
+    '7ef5d5b4fca15f48c16da989fd30b5c88f26b0075a55aba3a37c88a80647084d',
+    '04eb062607faeb4ca34fa2cf0553f3b6905be71c666e86df0c3a2766e27d9259',
+    '4c83f54829c2f485b0996d6da32b850b7f1af1415446b78a9978d27ab8eeb538',
+    '7a75adb9e08f18c6e99678bd07c0acdfe23414fc7d8aaf2337ba3baa0edb6450',
+    '56bcd70a74b67d2f29727933d1fe534a9380ae1371a657abcad5d2d92e01589a',
+    'b690c122e7a40cacec0526f57ca985b512728588e8ae8ba6cf8da6a224e17d85',
+    '227fe5ddd8154e7e421f0e1f6457a645b541fb0ecea6458e24d89cbcc14dba8c',
+    'e298c319aee04b63832086c4347562373d35bee7717c68188d04346dfd4a0748',
+    'd7b96fb4188f436069b096bf6e0fe350970042bc64709c9546185a330ee37983',
+    'e0a764a0e1bc25646e61cc9805a941ee96d567d0745e1e40b001149877d16b48',
+    'd148136b748fe73a9d60cc6a8b63012b7e974dec814dc445683b83401908c1b3',
+    '0a1305d439325e0933b15db7647175755136d46eb211b3172089f3df0ebd9f84',
+    '0cfbd296e5cb02f7739a56fdb91984094459d39921d4b162b114f5864e78d8f6',
+    '304e3adfc9d2ecae7cc76ac1de8eefb4c6eed129f783c1430df39d66c17be894',
+    '8a8cd934369ae92d97dc2f806c3ce5aecbd4348d3e9d1af3cf997af75c3f5b32',
+    '4763146c1a1c2f90b97454a01d0e9fe654a52fae6abfa52ee10220a07a0f2d72',
+    '5746dd75e45381b8534810eb34134549a9e7445fdead8d0baa10fcbf43f2c7c1',
+    'dcec4806eee30fedc23f4dbe43e70cdb7f35c2ee46dacfae47601a19b4c85950',
+    'c7efdd428b131ffd3be80b35e2a20ef9397565be83329d9e75f898fab5b3097f',
+    '33eb1299b83c8552f70c565fa4e40c42377cb85bfafa860e9a7d7002e6fd0791',
+    '417f7a5750f96304c4bab84fe62363f4705877614616b642541ec325069c51d5',
+    '88afe9ef80af653ac12f7ba2d97b0d64d6fcf1653d95041dc2ae6df98883a001',
+    'c30ab2960fa7b7126ab2f261ad7bc35437af04276e3eee576df67b2aaae2f725',
+    'cfd1dcc280881bf0733b5423f5d16e26656ab2b855472a9137a587975ba77119',
+    '865afc92e3c416289addb63e7f22447813ff7b8a7f95792649a6740214dee700',
+    'c164b59128addc16e3c8b0d09359f8986542e00978c0f1287ea1c366693aaa17',
+    '58f009ae82c5151963032e00b4818dad8a3c5f322b2984689d6b2451d26fd4d9',
+    '4cdc994e3ed791f85ca819d456fbd1d9c4b73d613b8a5925f23de483149f278c',
+    'fc799a2062f287ff657253ebac09cc64d8bec0b6027c6d175b7d0a18108ba139',
+    'b7143b33094b614fe1464946266235fad23b0d40ee8f807bd1b230e03d722642',
+    '906b7c193c69888af999e27bad81e75f534779f5cdf0333070c4950a02e52d72',
+    '2c94b3652d9469fe1549d1a4f18a87bb84cebd2b652b5c55a3c92dc3a9c5d786',
+    '4c9c9a6f835e462f7de6e7fbe3fd88816448e2b1ad9e965b7dba5820271b9eae',
+    '6097d0f24ec991ccef8e0e29292d9264230c56b0beaa2cb47f4ad2609ca1dc68',
+    '58d28c831226ba17d69670e7178c2d014f31d9f12be679bc649ded7d5f5e2f43',
+    '5bf17640d9ea53a5d0244ae16de5e87658720efb0f5eae41ccdb4f031b2e50e1',
+    '267859255ca61c195e049de4f34127cd39e97194fca4895c6b20a1746da75017',
+    'c97e7b2a4cf95e3a4a6a7fce64769087d8bffb3f23a837aa756852ceaca3ed0a',
+    '55315abb8905385cd779adbb3d0e587c2c80091223c5d5a8c884eb6a90664323',
+    '9d349c4c468b4a53fe4a110d0db967786daa2b262cf1203329a9987d6a7806ee',
+    '6e3bb944539a037c459f5cff96e4e5d8edd84f361bdabb48ac4578338006b9d6',
+    'bfd522b8afaf2c167365e3ec246ea5089a15c793b9dd7e1ada62f4052f924e39',
+    '0c98972a6e13c5a3f803ca66b46e9295a707ff81653f8d1ed6ebc3a6e9f98f91',
+    '84a72df399811c15b48b04cb90222325eba9157852fba953669ba0bae9a98e8b',
+    '4af5a0dc9535d973b8e26ba3cc3ae13dcc85161d946a5a1d8ae13cf823f77518',
+    'd1ef11be954d2d468f1b453a2f2d032c41c0ad98207aa49fa99323b194e2ccab',
+    'f288406314a2f5cb8e06b095f6f51a7ecc42b35f01c32aed6eb5309a82522c06',
+    'e9afb5c4381ed0c1d6485b12f7592b405ae47e0f99c8785da3660502d53488de',
+    'ed18ec07df380b534b8067c2c335923d6500be1f3a95a50fc25314a2c497c001',
+    '9e96c6e530663d51105dbb06c333660ff673893071cce3bf75a11f48a803c40f',
+    'd4c8ccaf5a545016ab684976bd50398abfa89efb4bc3dfe93ff4b2344042ca0b',
+    'c06f9ee82655b4766b2f24ecacd442ae512b9b134ed34e87d14d87fe943d1b5c',
+    '5edb2f4748640b78c4f25d51a37949800d48374ea5f1aad9820f905b6dff2137',
+    'cbafa6da84fba6940df5b6d88ea56a67c8258a2b3511c5ded93ad400c3765114',
+    '36cb280ebdb3ad2b8b63cea97ce2cf79ccffb5952e12f7fe5315bee78e6bde19',
+    '3ef8348f6bc102f646e89154f513155245867f30d0d24ada2a5170c28eea2c10',
+    'e341570b0308f537a8a3895e79767deb6659302218fce641ec347d0b8403b705',
+    'ff3152e7287fec1a7909ea3f9eacbfb0e15936382e8ec3bbf3a153d0647de5aa',
+    'e7cbd353e52684a1ace129ad78d1f2e0643273ea980f938b72cdaa62af02694b',
+    'e1a697ac134013cbd60d8e8fe3bec0e24f6645d22fb6ce7dfaabfe58da2fd6f4',
+    '1964332054c36f13c1ab09a986288f2e20b386576905fd153a87e2e24f3724a6',
+    '5c8491f88cd0f4d3c01f1f2270024e56e802701087c7d6e1e22695a2b1bd77a0',
+    '0dbe5ffbd5206f565a30ace96f9c191bfaa1debf0d0146b5d7e97f7f8a789381',
+    '7533cad7ad174c94adc7263b587d4e57ab24cf6f225d83b5c02dfdb2eab7cd57',
+    '921740048556a56f3948def89a4d41aad5417f2333549a2570314f7a03b68e1b',
+    'de37d26207683b0c7d069705d50ba703dcf5104dc2b3e9365f25345cb030a8ec',
+    '07fae5fe5c4fd6ba6d7168354bce9bb37dbe0e90a7bd058e5d9d54d36b4818a6',
+    'f991e5e63c2bd9a95e26de35494c5cde7fba7de7758152d7b15254376f6da7d9',
+    '13d75ff0a93c151d372b40249e648ce671639e51370190ab5bdac184b3a9be18',
+    'cbe10d2aafc71a9a68def0e7418784b7e2745aa6d40802f284afbd37bd8d724b',
+    'e656e9def1b8f2f026ee31fdd912c403c0ae52218b221ef6daf37e990d71140a',
+    '2308226b74dd4928a359d92c2449ea14db5648a3db93d3843dde84f1e8232bb3',
+    '688097c7f26e7f70239558293df451d6395d102d30af443acbb5e5421133ac5c',
+    '9acb373e0cea6511c6644fe3eb0cbe9c86b0bba42cd9665c147acd639a7c2054',
+    'e7c78dbb99564b728269a25c322079197f7eba5cd4f90c49dcbaca47e3e598b2',
+    '6c4ab9fc614f0274f12f92d4ac91e7a8a9255b6fd6cb99ff45ece0b8ee6b0174',
+    '51e80e21e2c119fc16133df3d5eda739671e3b6ba3d401f640667f14c0a80f60',
+    '835ba28d4c0da36e7b0f84baf22a275819db7487160c89b0d633f387a4cc1434',
+    'd457e3b800cf413f83ce91c0694526099d96b0dab1c360192fcf806168bed3f7',
+    'fabd73c4f26135217ba9d98eb9be28b1278bafed902bd8d13af531888e602466',
+    '4be0ea51d2b047045818bbfbc2d951fb493e81a6bcb307b73a07a632d739025e',
+    'c6610feed133a922c091e543da2b81abb3c8cec42de6e2191e7328035e62b7b9',
+    '217829f0054734bbb437ddc6d35beb322326003ae14a4f6f14a37b19eb25176c',
+    'ffc8849b8973aea4512457fd5691ff3e50d4862fde73860980c0f7cba3570b47',
+    '0eee601c0bd372e46f0d6c01012f48c749a8040b8f1bc8bed997fb8d78ccba38',
+    '06ac2e368581a37adeef817c5d08fb5613515e9a19fbb45b4f9617ecbd3c4d1e',
+    '437d3e748f03ee104ab8e5f6964b19eb59d738310bcb52cb31d1ce3d970ce2ab',
+    '9fb40de7e02c3f9f92d9c8859058572aee1628ccdb0849b3772b7f79d93c1484',
+    '976cfac59efd7731ac57ec3151fde4f5c5f339820dde33eb84c875eafa5fadb8',
+    '06ece4eb4865c55b8182fec8ef7dd630feed122cc40a18a18fb59a3f7aff17d8',
+    '41bd40eedcf0f8656a409b039a8c591d0129c82050b381c91fb70e1cb664f5b7',
+    '51362cef0c870cf1123846c8c00e60bc8e19a165a7b446f5b9577422f75975c3',
+    'bf34ec64104551f31452e83cf3b411198112498d2af18023e9e28db753eaed24',
+    'd845490a36b28e2eb540f75b7bd1ba0b7a54c98c73576c8d00c93cc742ba697a',
+    '223c849ac924196500b2be0aba865a22f44a32d120a336a3b2e28d8fd3abeea1',
+    'b2b5446b12bc271df5874c42be2ff87bc31685afff0f548fbebd8438905c1a2a',
+    '950c7d0eb2bce8492794e36a44abffca39c268924572ea683d50b8daf3cc8510',
+    '152cf28ba0f04657b911e65735a5138c7eda15dbe6710c8d46e4aae4ebbfb3b0',
+    'b9c116955d0b46a8d3d032190f1ecbd46916029cb897464952a504a9d6b2787d',
+    '4cd1516171f988f6bb00292504152664afcf6c2c23ed01b2e0e2c0d7ab60fdd7',
+    'fa31b24636b301124653604c7fea9a7e076f93511463fa9122c262ad7d1402d1',
+    '940e01bf8807f0581c47734bf00a1ae63588e52b3fab29cddf8487829ebc07bd',
+    '1d772cf8d5e0406ee75cb345b3cae38a0393ec86fcfb08bb0f2e7518b4ed77d4',
+    '902395827674133477a4b2928351004951f67642921ec59d476be88efc41351e',
+    '5e2c75b0689b21d1de44276376b90f57dcfd19e429f5438528a5c56b4d3cd338',
+    'c0e1a150ce50378256a9123823e2ac574b3697b99c26681519d9290e46faf4d9',
+    '34af3d0f50df93cf197022410207f680db333e8a2c5ac3bde16f055b5df2659c',
+    '91e599ae6584a3a77cebf3b30a596dab18ba2dc723edcb1f7bcd52ebecb35fa1',
+    'ea7ed8b04f1e3d7db8917eb8968fe34f79060e5a6c693751cddf1661f3385993',
+    'fb1de38aaa96a982d4ab150c59a15b1807c48cb03db745db60bbf4260d4d231f',
+    '2b2b00ea4c747a7d14adbd5d0f53bdd0f8626f36d760cc509ff3d856d7cbfcf4',
+    'dc00ec7332a9fbb2e0ca95a03c6b4e9de3897d7e1002e37f3a19428999afc994',
+    '161ba637afeb3a7f670ce5cf90976b1e5ec38ee8054b1687ed6b38cf2a2f0a2e',
+    '2e2af5dca460d93efaf5043dd9887fcdce1c6c1e84ff7571231109bcc4885934',
+    'e83de169f8e367a13d4c10bb57946f199e7b6651b3bf3e9cfe60734c95221704',
+    'a4acf72370ea354356761341b8cd12697f938eb701ebbaaa5921514c995ac45d',
+    '662054515f084e9346848c316ae6aa7eb03719e0d9264f7b6ad2e9db2c510b72',
+    '7fcd0091d52d23d364d3f849b6be6c13c022f385d99f0c13ae92f2579dcd6503',
+    '5cd50ae780b050bbe906a9cc7ab9a48db81dde6ca25b9a4b47adfad905f76a3c',
+    '75232acf250901a187628991d757fde34ab63c8a84655f556420efc715cdcfce',
+    '7fb14819b9aa587b3cfd3eb4921f8489c8bc26e3a60fdab90f3e9743b92a6dce',
+    'f0d3f8e88b7d3a4e2c61df4efa52847629fdf5d6addb09e33f03a3b71e396b43',
+    '6c3992c6ae468183834f859dca4ed13da51ed3b80510a45a04ae883dc59cef2f',
+    'c4f1642d3bb6d7bf7d39971bcd1e0fe9a586e1111eef9ab1f750edeb600f016a',
+    '5503e73e440abb92bb6a62fcc8520e3f6ec84a2a667f041d626179c1f7ba17ea',
+    '19bcf8edf3cc5cd137aad784e918f41cdaafc87e51186620665a8f258f0d264a',
+    '37c5a56bd760394c75dd265780343b51c0b57e5112c813a5a93bd8aacb2824bc',
+    '30dd15f82cdd6d51763071e41d24c88f5fd4da66848ec23684d9cfb607daa7ca',
+    'c0372100caabfc8bbec490f308f78d3fbf0f911ed976fe23cc8aec74573aeeb4',
+    'dae2d48f566c3de80b2deb96b71caa5706e042f3e76dcadcfa831f492a7f52ca',
+    'f5587682ca955fd94111c1b52a9179a13d13f731bd5901dc7273edd132ed83fd',
+    '6a7c06265b9d99007b3851273acc88794818e62cfdbd415f8ed70545475ba415',
+    '86976b32888017315db5765e313a4531d61f9c6495b5a97d364061b63e12d55e',
+    '5f925c085aef677a84c85e464c506b07a03b1492868fe86c6bb61a7a1c4d7f1d',
+    '13308562d5ff55c7606b99f838815e8f3ca7384c3d10a40b70e28391d37bd25f',
+    '146a2845a9c0dcc80f6bfaec919a7099e83c3968525f4e2d67f89866e6bc2479',
+    '6f516cfc90b50b866cf52fbe91fd235e9e361e3cf735eb68df9e6014e942c361',
+    '104da6645a6a43677a5e9be939e0404691a6bd3b4b74a8bce5d458370cb7cfcd',
+    '04838f3fa5ca5bb8e214821d7dc59693d9270e82cb95236590b26d65949d3f05',
+    '16517d9fd29b0e9ab60cbfc7a2ab56e0c7c411a8ec8f25229aa5b99834194943',
+    '39f1d9e71532b4073249a8204baa1522b73a4bf85506e1d1bf2befbbb8c895a9',
+    '30c2fbec91a145c4e9e7ebad067ae96ab606be35bc2934dbd263678dbae140f6',
+    'd7914765e86b94dc38e5495d617d493416c59d62b563efced867f67f4e72253a',
+    '1f98027862f6329375b7f08160b97fa44e4c47dd6d5a73ef2bc91d29d7820bd5',
+    '3b87164425f1d05aa64cf7f52232447f00655da7e7c6040599807382bfbaea74',
+    '855fddc9cff59c55c0bac4b3262909b04c24b36f84aa2bfd26acdbb005343a9b',
+    'c3b212f0a9583c7a369764d2f7f6eef5332e7eed4c6a66ff8a7ee4e98ca3f2af',
+    '95dffc07164730127b30caa14aa138c31cade720341380a0fb1996e914ebd258',
+    '0e8929363ca38b10619cd7cc595d1de748aae8044333f3166dc9e3e0633fb5b2',
+    '67dce2b1cfdfc17701d30dec4c573c77bb2681107815d427ce739ad7317c8107',
+    'd8dc231ffd3d02eff445a9cf4d8913422a39d68f6b2ec4cdf038faba96c816b2',
+    '2b7b9019725057bab14f56ab383fbf211478f34825c242ed8ebd8abd59f4413f',
+    '96bdc20f5e3a2112a4bed941a5cdd19053bacc836cfef674d24b3eac3ecf7efa',
+    'ea18afe72e9078ed7af9da67f369d362ff425015ac6dcb739edf772ec59d3433',
+    'feaa14edfed44b2883ee81b4884ca61b0b2df7de9c58925c5fdfde4b09c1549c',
+    'df163d887129cbabbbee8d17e7bb91b1fadd6031329b8a7fb7e9a6b9a7ba6919',
+    '798a15849af2ee7ed9dc05029b4fda8c571b123470fea1974caefc63c7c26d41',
+    'c6d2792ba3a7b48fd9f12b391edc3a50bf7954d5d37ca567e27d8b60788cd9e2',
+    'fce65b78cd94f69138fe3e645923c5a1f64487570a91586740b86b24f30694e5',
+    'ff5664f7480b4c5bfaf14d23f954a75320d205f4063a192d1d152d5575654f0c',
+    '40c83344d0d72a6d8f15b10e2c32d7c1356cbe04f1f333c8bc06fb3cb7718267',
+    'd09046dd8c2614fa9ecc79b26815db838b175f48eedc344ac6d64bce93ad9d16',
+    'ed0dcf74ff07c755d0edc7e5e7c67839b5d282028ae57576606083477e6bcbdd',
+    '18ef8082f3bc6ac6e39c1de9e29bbe9f74eef054ff07aa630551d3940eaab954',
+    '2f479a7da10cf9a748435dccf7601834eca3c702658d6ccc6933f539f2ecac59',
+    'f1560dd8a047707aa826dd70bc30acd58810b7c10f3e35fee7ec911211f39355',
+    'e610982500c2561d6d42519a7b78d3ce4188b8eeee085ba276369a728321a9e6',
+    '7b9eb179ff6bd33817f5a56c6ce281a48f34a35d4de612dbe65a37d50b3d3be4',
+    '5b05134825012c5b83942587e7781f70e2ef576e6c1d50a98fb0377efe232a4b',
+    'ee9cbbde4071f5369d19bb5d291b5c3590ad2d2b4e0f2185bf323a827d8b987d',
+    'c9e7ebb09db82a080b0e9b395d0420cecbcbd5ca6d3e9f5ea21a0b6d0776481e',
+    '08b79f29046c7af6107533880aa1de5485e67aeb1a17f3c37a6a040b421f7b2b',
+    'a60780fc4e6b366afded9fd9ce6ae113d8c810e47a5371d1dde58f6d190883d4',
+    '76f26239839e249b3e1e701a50a6f96f929fcda899add63bfcf2effdeb11ee2b',
+    'eb5eb593d3b0e7ae3f7c3934dc7bbb3073b1fa5855129503b43e9aa27e093da0',
+    '91a1ac7c78bfc0b918b4720e96b09a40e21457d87273cd3f27def120dc783da0',
+    'cd220db9feaab16da55883cf6f9389b90bc591ef5562096353666b3be870b5c4',
+    'e9de8fd769985fe74c712d33e3db3b414b44e2353283345253334d367dece53d',
+    'c732618be9ab354095e5ff509115f8410b758a5b531dacf2e102acc45a240841',
+    '933e8b2f56cd7c89e5af5c067b7686dc085c4d342ce717e3b0b15668a50bd8be',
+    '8c83ec75c33a4794565504c91ad27a8df097a6444e96480f19a37846f3159389',
+    '61fc4aea2cfff1195b38408b037a8d1e5a47e39cc997e36c0b8b8ac784595edd',
+    '9b236837894e02827f2bf49012264cd71508f564ecd581db36a44996c075017a',
+    'c14b925bc40489eb465f89ccd7ef488d85ff811f141de9ca8bfc053a7e72d1db',
+    '055464856a1f0762bf4a9d109343b613b5b3ec7f8c5fac015e0ec3ec77943e65',
+    'f60d931652692b24c82d6b1542c7af4c66518fd6b3753d6eff80c85f6a46ed01',
+    'd52e22f9c1ef69f6160a61a7c56acbe44f39d989c7c7d26e3dba64bfc04c428e',
+    '63cee060ee4343bcebf21cd60aad22a4b36c3b56e7ec9e665e527e0903fbfeda',
+    '2946c2a16036bb937ab03f0eb26b773de3b330541ff539e256492d7e5ee6da69',
+    'c9032967c0c25f05726a49eef15432dfe9978dfd73ab7aa30d85621b8cbb3f09',
+    '819296fc82f7a2d7f72e4c72e7a900b11f6ddf82880182989a6bba6cb97b2529',
+]);

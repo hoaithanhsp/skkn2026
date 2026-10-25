@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs",
     "preview": "vite preview",
     "lint": "eslint ."
   },
   "dependencies": {
     "@google/genai": "^1.31.0",
     "docx": "^9.5.1",
+    "katex": "^0.16.28",
     "lucide-react": "^0.555.0",
     "mammoth": "^1.6.0",
     "pdfjs-dist": "^3.11.174",
@@ -26,10 +29,13 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "autoprefixer": "^10.4.20",
     "eslint": "^10.8.1",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.4",
     "globals": "^17.10.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
     "typescript": "~5.8.2",
     "typescript-eslint": "^8.67.0",
     "vite": "^6.2.0"

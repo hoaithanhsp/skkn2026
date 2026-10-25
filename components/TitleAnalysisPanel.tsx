@@ -27,11 +27,11 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
     const getDuplicateBadge = (level: string) => {
         switch (level) {
             case 'Thấp':
-                return <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-sm font-medium flex items-center gap-1">✅ Thấp</span>;
+                return <span className="px-3 py-1 bg-green-100 text-green-700 rounded-full text-sm font-medium flex items-center gap-1">✅ Ít phổ biến</span>;
             case 'Trung bình':
-                return <span className="px-3 py-1 bg-yellow-100 text-yellow-700 rounded-full text-sm font-medium flex items-center gap-1">⚠️ Trung bình</span>;
+                return <span className="px-3 py-1 bg-yellow-100 text-yellow-700 rounded-full text-sm font-medium flex items-center gap-1">⚠️ Khá phổ biến</span>;
             case 'Cao':
-                return <span className="px-3 py-1 bg-red-100 text-red-700 rounded-full text-sm font-medium flex items-center gap-1">❌ Cao</span>;
+                return <span className="px-3 py-1 bg-red-100 text-red-700 rounded-full text-sm font-medium flex items-center gap-1">❌ Rất phổ biến</span>;
             default:
                 return null;
         }
@@ -62,7 +62,7 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
                         </div>
                         <div>
                             <h2 className="text-xl font-bold">Phân Tích Tên Đề Tài</h2>
-                            <p className="text-purple-100 text-sm">Kết quả đánh giá chi tiết (Quy trình 3 lớp)</p>
+                            <p className="text-purple-100 text-sm">Đánh giá tham khảo của AI — không phải kiểm tra trùng lặp/đạo văn</p>
                         </div>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-white/20 rounded-lg transition-colors text-xl">
@@ -72,11 +72,17 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
 
                 {/* Content */}
                 <div className="p-6 overflow-y-auto max-h-[calc(90vh-100px)] space-y-6">
+                    {/* Disclaimer */}
+                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-sm text-amber-900">
+                        ⚠️ <strong>Lưu ý:</strong> Đây là nhận xét do AI ước đoán dựa trên kiến thức chung. Ứng dụng <strong>không tra cứu</strong> kho SKKN, website hay cơ sở dữ liệu nào, nên điểm số và mức độ phổ biến chỉ mang tính tham khảo.
+                        Để kiểm tra trùng lặp thật, hãy dùng công cụ kiểm tra đạo văn hoặc tra cứu kho sáng kiến của Sở/Phòng GD&amp;ĐT.
+                    </div>
+
                     {/* Score Overview */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         {/* Total Score */}
                         <div className="bg-gradient-to-br from-gray-50 to-gray-100 rounded-xl p-6 text-center">
-                            <p className="text-gray-600 mb-2">Tổng điểm</p>
+                            <p className="text-gray-600 mb-2">Điểm tham khảo (AI chấm)</p>
                             <div className={`text-5xl font-bold ${getScoreColor(result.scores.total)}`}>
                                 {result.scores.total}
                                 <span className="text-2xl text-gray-400">/100</span>
@@ -86,7 +92,7 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
 
                         {/* Duplicate Level */}
                         <div className="bg-gradient-to-br from-gray-50 to-gray-100 rounded-xl p-6">
-                            <p className="text-gray-600 mb-3">Mức độ trùng lặp</p>
+                            <p className="text-gray-600 mb-3">Mức độ phổ biến của hướng đề tài <span className="text-xs text-gray-400">(AI ước đoán)</span></p>
                             <div className="mb-3">{getDuplicateBadge(result.duplicateLevel)}</div>
                             <p className="text-sm text-gray-600">{result.duplicateDetails}</p>
                         </div>
@@ -95,7 +101,7 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
                     {/* Score Details */}
                     <div className="bg-white border rounded-xl p-5">
                         <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
-                            📊 Chi tiết điểm số
+                            📊 Chi tiết điểm tham khảo
                         </h3>
                         <div className="space-y-4">
                             {result.scoreDetails.map((detail, index) => (
@@ -171,12 +177,13 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
                                         </div>
                                         <div className="flex items-center gap-2 flex-shrink-0">
                                             <span className={`px-2 py-1 rounded-full text-xs font-bold ${getScoreColor(suggestion.predictedScore)} bg-gray-100`}>
-                                                {suggestion.predictedScore}đ
+                                                ~{suggestion.predictedScore}đ
                                             </span>
                                             <button
                                                 onClick={() => handleCopy(suggestion.title, index)}
                                                 className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors"
                                                 title="Sao chép"
+                                                aria-label="Sao chép tên đề tài"
                                             >
                                                 {copiedIndex === index ? '✅' : '📋'}
                                             </button>
@@ -197,7 +204,7 @@ const TitleAnalysisPanel: React.FC<TitleAnalysisPanelProps> = ({ result, onClose
                     {result.relatedTopics.length > 0 && (
                         <div className="bg-green-50 border border-green-200 rounded-xl p-5">
                             <h3 className="font-bold text-green-700 mb-3 flex items-center gap-2">
-                                🌟 Đề tài mới nổi liên quan
+                                🌟 Hướng đề tài liên quan (gợi ý)
                             </h3>
                             <div className="flex flex-wrap gap-2">
                                 {result.relatedTopics.map((topic, index) => (

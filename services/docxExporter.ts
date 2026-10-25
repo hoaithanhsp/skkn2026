@@ -4,11 +4,13 @@
  */
 
 import { fixVietnameseCapitalization } from './textProcessor';
+import { latexToDocxMath } from './latexToDocx';
 
 import {
   Document,
   Packer,
   Paragraph,
+  ParagraphChild,
   TextRun,
   HeadingLevel,
   AlignmentType,
@@ -19,10 +21,12 @@ import {
   WidthType,
   LevelFormat,
   ShadingType,
+  Footer,
+  PageNumber,
 } from 'docx';
 
 interface ParsedElement {
-  type: 'heading' | 'paragraph' | 'list' | 'table' | 'code';
+  type: 'heading' | 'paragraph' | 'list' | 'table' | 'code' | 'math';
   level?: number;
   content: string;
   items?: string[];
@@ -56,7 +60,7 @@ interface ExportUserInfo {
  * Lọc bỏ các lệnh điều hướng và hướng dẫn của AI khỏi nội dung xuất Word.
  * Tham khảo từ SKKNPROTHT2025-main/services/docxExporter.ts
  */
-function cleanMarkdownForExport(markdown: string): string {
+export function cleanMarkdownForExport(markdown: string): string {
   if (!markdown) return markdown;
 
   let cleaned = markdown;
@@ -65,14 +69,17 @@ function cleanMarkdownForExport(markdown: string): string {
   cleaned = cleaned.replace(/<br\s*\/?>/gi, '\n');
   cleaned = cleaned.replace(/<\/?(p|div|span|b|i|em|strong|u|s|del|ins|mark|sub|sup|small|big|center|blockquote|pre|code|h[1-6])(\s[^>]*)?>/gi, '');
 
-  // 1. Hộp thoại viền (┌─┐ ... └─┘) - xóa toàn bộ block
-  cleaned = cleaned.replace(/┌[─]+┐[\s\S]*?└[─]+┘/g, '');
+  // 1. Hộp thoại viền ngắn (┌─┐ ... └─┘) chứa lời nhắc của AI — không xoá khung nội dung khác
+  cleaned = cleaned.replace(/┌─+┐(?:\n[^\n]*){0,8}?\n[^\n]*└─+┘/g, (box) =>
+    /Đồng ý|Chỉnh sửa|CHỈNH SỬA|Lệnh|MENU|Bước\s+\d+\s*[:(].*(?:Chờ|Đang thực hiện)/.test(box) ? '' : box
+  );
 
   // 2. Block MENU NAVIGATION - xóa từ 📱 MENU đến hết các dòng Bước liền kề
-  cleaned = cleaned.replace(/📱\s*\**\s*MENU\s+NAVIGATION\s*\**[^\n]*(?:\n[^\n]*(?:Bước|•|\-|\*|\s*$)[^\n]*)*/g, '');
+  cleaned = cleaned.replace(/📱\s*\**\s*MENU\s+NAVIGATION\s*\**[^\n]*(?:\n[^\n]*(?:Bước|•|-|\*|\s*$)[^\n]*)*/g, '');
 
-  // 3. Dòng trạng thái Bước - bắt BẤT KỲ dòng nào chứa "Bước X:" kèm trạng thái
-  cleaned = cleaned.replace(/^[^\n]*Bước\s+\d+[^\n]*(?:Đang thực hiện|Chờ lệnh|Đợi lệnh|CHỜ LỆNH|ĐANG THỰC HIỆN|Hoàn thành|🔵)[^\n]*$/gm, '');
+  // 3. Dòng trạng thái Bước của menu điều hướng — CHỈ khi có nhãn trạng thái dạng (…)/viết hoa/emoji,
+  //    tránh xoá nhầm bước giải pháp hợp lệ như "Bước 3: Hoàn thành sản phẩm và nộp báo cáo"
+  cleaned = cleaned.replace(/^[^\n]*Bước\s+\d+[^\n]*(?:\((?:Đang thực hiện|Chờ lệnh|Đợi lệnh|Hoàn thành)\)|CHỜ LỆNH|ĐANG THỰC HIỆN|🔵)[^\n]*$/gm, '');
 
   // 3b. Dòng sót chứa trạng thái bước bị tách dòng
   cleaned = cleaned.replace(/^[^\n]*\(Đang thực hiện[^)]*\)[^\n]*$/gm, '');
@@ -84,8 +91,8 @@ function cleanMarkdownForExport(markdown: string): string {
   cleaned = cleaned.replace(/^[^\n]*Bạn muốn tôi tiếp tục[^\n]*$/gm, '');
   cleaned = cleaned.replace(/^[^\n]*Bạn có muốn tôi[^\n]*$/gm, '');
 
-  // 5. Dòng "Lệnh tiếp theo của bạn:"
-  cleaned = cleaned.replace(/\*{0,2}Lệnh tiếp theo của bạn:?\*{0,2}[\s\S]*?(?=\n\n[A-ZĐ0-9#📋]|$)/gm, '');
+  // 5. Đoạn "Lệnh tiếp theo của bạn:" — chỉ xoá đến hết đoạn (dòng trống kế tiếp)
+  cleaned = cleaned.replace(/^[^\n]*Lệnh tiếp theo của bạn:?[^\n]*(?:\n(?!\s*\n)[^\n]*)*/gm, '');
 
   // 6. Xác nhận / hộp thoại đồng ý
   cleaned = cleaned.replace(/^[^\n]*✅\s*Đồng ý[^\n]*$/gm, '');
@@ -108,13 +115,13 @@ function cleanMarkdownForExport(markdown: string): string {
   cleaned = cleaned.replace(/^[^\n]*BẮT ĐẦU phản hồi bằng MENU NAVIGATION[^\n]*$/gm, '');
 
   // 11. Emoji rác đơn lẻ đầu dòng
-  cleaned = cleaned.replace(/^\s*[📱🔵]\s*$/gm, '');
+  cleaned = cleaned.replace(/^\s*[📱🔵]\s*$/gmu, '');
 
   // 12. Các pattern AI phổ biến khác đứng riêng một dòng
   cleaned = cleaned.replace(/^[^\n]*(?:Tôi sẽ tiếp tục|Tôi sẽ triển khai tiếp)[^\n]*$/gm, '');
 
-  // 13. Metadata phụ lục batch
-  cleaned = cleaned.replace(/[📋📎]\s*BƯỚC\s+\d+\s*:\s*[^\n]*[\s\S]*?(?=##?\s*PHỤ LỤC\s+\d+|$)/gi, '');
+  // 13. Dòng metadata phụ lục batch "📋 BƯỚC n: ..." — chỉ xoá chính dòng đó
+  cleaned = cleaned.replace(/^[^\n]*[📋📎]\s*BƯỚC\s+\d+\s*:[^\n]*$/gmu, '');
 
   // 14. Dòng separator giữa các batch
   cleaned = cleaned.replace(/^[^\n]*---\s*HẾT PHẦN\s+\d+\/\d+[^\n]*$/gm, '');
@@ -133,7 +140,7 @@ function cleanMarkdownForExport(markdown: string): string {
   cleaned = cleaned.replace(/^Danh sách này bao gồm[^\n]*$/gm, '');
 
   // 19. Emoji trang trí đơn lẻ đầu dòng kèm text metadata
-  cleaned = cleaned.replace(/^[^\n]*[📎⚠️]\s*(?:QUAN TRỌNG|LƯU Ý|CHỈ VIẾT)[^\n]*$/gm, '');
+  cleaned = cleaned.replace(/^[^\n]*(?:📎|⚠️?)\s*(?:QUAN TRỌNG|LƯU Ý|CHỈ VIẾT)[^\n]*$/gmu, '');
 
   // 20. Dọn dẹp khoảng trắng thừa: 3+ dòng trống → 2 dòng trống
   cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
@@ -147,15 +154,37 @@ const SIZE_13 = 26; // 13pt
 const SIZE_16 = 32; // 16pt
 const LINE_SPACING = 276; // 1.15 line spacing (240 = single)
 
+// Khổ A4 (twip), lề 2cm trên/dưới/phải, 3cm trái → vùng chữ rộng 11906 - 1134 - 1701 = 9071
+const PAGE_A4 = { width: 11906, height: 16838 };
+const PAGE_MARGIN = { top: 1134, right: 1134, bottom: 1134, left: 1701 };
+const CONTENT_WIDTH = PAGE_A4.width - PAGE_MARGIN.left - PAGE_MARGIN.right;
+
+const INLINE_MATH_PATTERN = /\$\$([^$]+?)\$\$|\$([^$\n]+?)\$/g;
+
 /**
- * Parse inline formatting (bold, italic) và trả về array TextRun
+ * Parse inline formatting: công thức $...$ → công thức Word; phần chữ → bold/italic/code
  */
-function parseInlineFormatting(text: string, defaultSize: number = SIZE_14): TextRun[] {
+function parseInlineFormatting(text: string, defaultSize: number = SIZE_14): ParagraphChild[] {
+  const children: ParagraphChild[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(INLINE_MATH_PATTERN)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) children.push(...parseTextFormatting(text.slice(lastIndex, index), defaultSize));
+    children.push(latexToDocxMath(match[1] ?? match[2] ?? ''));
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) children.push(...parseTextFormatting(text.slice(lastIndex), defaultSize));
+  return children.length > 0 ? children : [new TextRun({ text: '', font: FONT, size: defaultSize })];
+}
+
+function parseTextFormatting(text: string, defaultSize: number): TextRun[] {
   const runs: TextRun[] = [];
   // Remove emojis/icons from text for clean Word output
-  const cleanText = text.replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{2702}-\u{27B0}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{E0020}-\u{E007F}━━━━╔╗╚╝║┌┐└┘│─]+/gu, '').trim();
+  // Ký tự nối (ZWJ, biến thể FE0x, keycap 20E3) để ngoài lớp ký tự, tránh ghép nhầm với ký tự đứng trước
+  const cleanText = text.replace(/(?:[\u{1F300}-\u{1F9FF}\u{2600}-\u{27BF}\u{1F600}-\u{1F6FF}\u{E0020}-\u{E007F}━╔╗╚╝║┌┐└┘│─]|\u{FE0E}|\u{FE0F}|\u{200D}|\u{20E3})+/gu, '');
+  if (!cleanText.trim()) return runs;
 
-  const regex = /(\*\*|__)(.*?)\1|(\*|_)(.*?)\3|`([^`]+)`|([^*_`]+)/g;
+  const regex = /(\*\*|__)(.*?)\1|(\*|_)(.*?)\3|`([^`]+)`|([^*_`]+|[*_`])/g;
   let match;
 
   while ((match = regex.exec(cleanText)) !== null) {
@@ -180,7 +209,7 @@ function parseInlineFormatting(text: string, defaultSize: number = SIZE_14): Tex
 /**
  * Parse Markdown thành các elements
  */
-function parseMarkdown(markdown: string): ParsedElement[] {
+export function parseMarkdown(markdown: string): ParsedElement[] {
   const lines = markdown.split('\n');
   const elements: ParsedElement[] = [];
   let i = 0;
@@ -188,7 +217,7 @@ function parseMarkdown(markdown: string): ParsedElement[] {
   while (i < lines.length) {
     const line = lines[i].trim();
 
-    if (!line || line.match(/^[-━═─┌┐└┘│]+$/) || line.match(/^[🚨⚠️✅📌📊🚫📝🖼️💡]*$/)) {
+    if (!line || line.match(/^[-━═─┌┐└┘│]+$/) || line.match(/^(?:🚨|⚠️?|✅|📌|📊|🚫|📝|🖼️?|💡)*$/u)) {
       i++;
       continue;
     }
@@ -226,14 +255,35 @@ function parseMarkdown(markdown: string): ParsedElement[] {
       continue;
     }
 
-    if (line.includes('|')) {
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].includes('|')) {
-        const row = lines[i].split('|')
-          .map(cell => cell.trim())
-          .filter(cell => cell && !cell.match(/^[-:]+$/));
-        if (row.length > 0) rows.push(row);
+    // Công thức riêng dòng: $$...$$ trên một dòng hoặc khối $$ ... $$ nhiều dòng
+    const singleLineMath = line.match(/^\$\$([\s\S]+)\$\$$/);
+    if (singleLineMath) {
+      elements.push({ type: 'math', content: singleLineMath[1] });
+      i++;
+      continue;
+    }
+    if (line === '$$') {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== '$$') {
+        mathLines.push(lines[i].trim());
         i++;
+      }
+      i++;
+      elements.push({ type: 'math', content: mathLines.join(' ') });
+      continue;
+    }
+
+    // Bảng Markdown: chỉ nhận khi dòng bắt đầu bằng | (câu văn có ký tự | không bị coi là bảng)
+    if (line.startsWith('|')) {
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        const rawRow = lines[i].trim();
+        i++;
+        // Bỏ dòng phân cách |---|:---:|
+        if (/^\|[\s|:-]+\|?$/.test(rawRow)) continue;
+        // Giữ ô rỗng để không lệch cột
+        rows.push(rawRow.replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim()));
       }
       if (rows.length > 0) elements.push({ type: 'table', content: '', rows });
       continue;
@@ -267,7 +317,7 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
 
   for (const element of elements) {
     switch (element.type) {
-      case 'heading':
+      case 'heading': {
         const headingLevel = element.level === 1 ? HeadingLevel.HEADING_1 :
           element.level === 2 ? HeadingLevel.HEADING_2 :
             element.level === 3 ? HeadingLevel.HEADING_3 :
@@ -278,6 +328,7 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
           spacing: { before: 240, after: 120, line: LINE_SPACING }
         }));
         break;
+      }
 
       case 'paragraph':
         children.push(new Paragraph({
@@ -288,7 +339,7 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
         }));
         break;
 
-      case 'list':
+      case 'list': {
         const refName = element.isOrdered ? `numbered-${listCounter}` : `bullet-${listCounter}`;
         numberingConfig.push({
           reference: refName,
@@ -309,11 +360,20 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
         }
         listCounter++;
         break;
+      }
+
+      case 'math':
+        children.push(new Paragraph({
+          alignment: AlignmentType.CENTER,
+          children: [latexToDocxMath(element.content)],
+          spacing: { before: 60, after: 100, line: LINE_SPACING }
+        }));
+        break;
 
       case 'table':
         if (element.rows && element.rows.length > 0) {
           const maxColCount = Math.max(...element.rows.map(row => row.length));
-          const colWidth = Math.floor(9360 / maxColCount);
+          const colWidth = Math.floor(CONTENT_WIDTH / maxColCount);
           const tableBorder = { style: BorderStyle.SINGLE, size: 1, color: '000000' };
           const cellBorders = { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder };
 
@@ -342,7 +402,7 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
         }
         break;
 
-      case 'code':
+      case 'code': {
         const codeLines = element.content.split('\n');
         for (const codeLine of codeLines) {
           children.push(new Paragraph({
@@ -353,6 +413,7 @@ function elementsToDocxChildren(elements: ParsedElement[], numberingConfig: any[
         }
         children.push(new Paragraph({ spacing: { after: 80 } }));
         break;
+      }
     }
   }
 
@@ -470,15 +531,16 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
   // Bảng 2 cột: CƠ QUAN ĐƠN VỊ | TÁC GIẢ SÁNG KIẾN
   paragraphs.push(new Paragraph({ spacing: { after: 0 } })); // placeholder
 
+  const halfWidth = Math.floor(CONTENT_WIDTH / 2);
   const signatureTable = new Table({
-    columnWidths: [4680, 4680],
+    columnWidths: [halfWidth, halfWidth],
     rows: [
       // Row 1: Headers
       new TableRow({
         children: [
           new TableCell({
             borders: noBorders,
-            width: { size: 4680, type: WidthType.DXA },
+            width: { size: halfWidth, type: WidthType.DXA },
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
@@ -494,7 +556,7 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
           }),
           new TableCell({
             borders: noBorders,
-            width: { size: 4680, type: WidthType.DXA },
+            width: { size: halfWidth, type: WidthType.DXA },
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
@@ -515,7 +577,7 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
         children: [
           new TableCell({
             borders: noBorders,
-            width: { size: 4680, type: WidthType.DXA },
+            width: { size: halfWidth, type: WidthType.DXA },
             children: [
               new Paragraph({
                 children: [new TextRun({ text: 'Xác nhận sáng kiến đã được áp dụng', font: FONT, size: SIZE_14 })],
@@ -546,7 +608,7 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
           }),
           new TableCell({
             borders: noBorders,
-            width: { size: 4680, type: WidthType.DXA },
+            width: { size: halfWidth, type: WidthType.DXA },
             children: [
               // Khoảng trống cho chữ ký tác giả
               new Paragraph({ spacing: { after: 200 } }),
@@ -589,12 +651,51 @@ function buildSignatureBlock(userInfo: ExportUserInfo): Paragraph[] {
 /**
  * Xuất SKKN sang file .docx theo đúng mẫu BẢN MÔ TẢ SÁNG KIẾN
  */
+/**
+ * Nếu AI vẫn tự viết Phần I ở đầu nội dung thì bỏ đi (Phần I đã dựng từ form).
+ * Nhận cả tiêu đề dạng heading "#" lẫn dạng in đậm "**...**"; chỉ cắt khi tìm thấy tiêu đề Phần II phía sau.
+ */
+export function removeLeadingPartI(markdown: string): string {
+  const partIHeading = /^\s*(?:#{1,4}\s*|\*\*\s*)(?:PHẦN\s+I\b|I\.\s*THÔNG TIN CHUNG)/i;
+  if (!partIHeading.test(markdown)) return markdown;
+  const partIIIndex = markdown.search(/^\s*(?:#{1,4}\s*|\*\*\s*)(?:PHẦN\s+II\b|II\.)/im);
+  return partIIIndex > 0 ? markdown.slice(partIIIndex).trimStart() : markdown;
+}
+
+const buildPageFooter = () => new Footer({
+  children: [new Paragraph({
+    alignment: AlignmentType.CENTER,
+    children: [new TextRun({ children: [PageNumber.CURRENT], font: FONT, size: SIZE_13 })]
+  })]
+});
+
+const SECTION_PAGE_PROPERTIES = {
+  page: {
+    size: PAGE_A4,
+    margin: PAGE_MARGIN // 2cm trên/dưới/phải, 3cm trái
+  }
+};
+
+async function downloadDocx(doc: Document, filename: string) {
+  const blob = await Packer.toBlob(doc);
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}
+
+/**
+ * Xuất SKKN sang file .docx theo đúng mẫu BẢN MÔ TẢ SÁNG KIẾN.
+ * markdown: nội dung Phần II → III.4 (Phần I được dựng từ thông tin form).
+ */
 export async function exportSKKNToDocx(markdown: string, userInfo: ExportUserInfo, filename: string): Promise<void> {
   // Lọc bỏ lệnh AI trước khi xử lý
-  let cleanedMarkdown = cleanMarkdownForExport(markdown);
-  // Lọc bỏ Phần I từ markdown (đã tự động tạo từ userInfo)
-  cleanedMarkdown = cleanedMarkdown.replace(/#+\s*(I\.\s*THÔNG TIN CHUNG|PHẦN\s*I|I\.\s*Thông tin chung)[\s\S]*?(?=##?\s*(II\.|PHẦN\s*II|II\.\s*Mô tả))/i, '');
-  // Chuẩn hóa viết hoa/thường tiếng Việt
+  let cleanedMarkdown = removeLeadingPartI(cleanMarkdownForExport(markdown));
+  // Chuẩn hóa viết hoa/thường tiếng Việt (chế độ thận trọng, bỏ qua công thức)
   cleanedMarkdown = fixVietnameseCapitalization(cleanedMarkdown);
 
   const elements = parseMarkdown(cleanedMarkdown);
@@ -652,24 +753,13 @@ export async function exportSKKNToDocx(markdown: string, userInfo: ExportUserInf
     },
     numbering: { config: numberingConfig },
     sections: [{
-      properties: {
-        page: {
-          margin: { top: 1134, right: 1134, bottom: 1134, left: 1701 } // 2cm trên/dưới/phải, 3cm trái
-        }
-      },
+      properties: SECTION_PAGE_PROPERTIES,
+      footers: { default: buildPageFooter() },
       children: allChildren
     }]
   });
 
-  const blob = await Packer.toBlob(doc);
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  await downloadDocx(doc, filename);
 }
 
 /**
@@ -695,20 +785,11 @@ export async function exportMarkdownToDocx(markdown: string, filename: string): 
     },
     numbering: { config: numberingConfig },
     sections: [{
-      properties: {
-        page: { margin: { top: 1134, right: 1134, bottom: 1134, left: 1701 } }
-      },
+      properties: SECTION_PAGE_PROPERTIES,
+      footers: { default: buildPageFooter() },
       children
     }]
   });
 
-  const blob = await Packer.toBlob(doc);
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.URL.revokeObjectURL(url);
+  await downloadDocx(doc, filename);
 }

@@ -282,7 +282,7 @@ Build warnings about bundle size or third-party `eval` are not overload fixes un
 
 # 📋 QUY TẮC PHÁT TRIỂN & TỐI ƯU GEMINI API & AGENT PLATFORM API
 
-> **Phiên bản:** 4.2 — cập nhật 18/10/2026  
+> **Phiên bản:** 4.3 — cập nhật 24/10/2026 (bổ sung mục VII: cơ chế API đã triển khai trong Trợ lý viết KHKT)  
 > **Mục đích:** Tài liệu chuẩn cho các app giáo dục và sinh giáo án chi tiết bằng Gemini API hoặc Agent Platform API, gồm chọn nhà cung cấp, chọn model thế hệ mới (`gemini-3.8-flash`), tối ưu `thinkingLevel` giảm quá tải `503`, di trú `localStorage`, quy trình tạo nội dung và fallback tự động.  
 > **Nguồn kiểm tra:** tài liệu chính thức Google AI Models, Latest models, Deprecations, Pricing và Troubleshooting (10/2026).
 
@@ -318,6 +318,13 @@ Build warnings about bundle size or third-party `eval` are not overload fixes un
 | `gemini-3.1-flash-lite-preview` | Đã shutdown 25/05/2026 | `gemini-3.5-flash-lite` |
 | `gemini-2.0-flash`, `gemini-2.0-flash-lite` | Đã shutdown 01/06/2026 | `gemini-3.8-flash` hoặc `gemini-3.5-flash-lite` |
 | `gemini-3-flash-preview` | Preview, đã có bản thay thế GA | `gemini-3.8-flash` |
+| `gemini-3.5-flash` | Deprecated 08/10/2026; request tự chuyển sang `gemini-3.6-flash` | `gemini-3.6-flash` |
+| `gemini-3.7-flash` | Deprecated 08/10/2026; request tự chuyển sang `gemini-3.8-flash` | `gemini-3.8-flash` |
+
+> **Cập nhật 24/10/2026 (đối chiếu changelog chính thức Gemini API):**
+> - `gemini-3.5-flash` và `gemini-3.7-flash` vẫn gọi được nhưng đã deprecated (Google tự định tuyến sang model kế nhiệm). Giữ trong chuỗi fallback chỉ làm tốn một lượt thử; nên bỏ khỏi danh sách mới.
+> - Từ 18/09/2026, dòng **2.5** (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`) chỉ mở cho tài khoản đã từng dùng. Key mới gọi model 2.5 có thể nhận `403`/`404` ⇒ **không dùng 2.5 làm model mặc định**, kể cả cho Agent Platform API; chỉ để cuối chuỗi fallback.
+> - `gemini-flash-latest` là alias luôn trỏ tới bản Flash ổn định mới nhất; dùng được làm **mắt xích dự phòng** (không làm mặc định) để app vẫn chạy khi các ID cụ thể bị ngừng.
 
 ### Giá paid tier tham khảo (10/2026)
 
@@ -695,11 +702,248 @@ const GOOGLE_AI_API_KEY_PATTERN = /^(?:AIzaSy|AQ)\S{8,}$/;
 - [ ] Validator key chấp nhận cả `AIzaSy...` và `AQ...`.
 - [ ] Có lựa chọn thủ công giữa Gemini API và Agent Platform API; key hai bên lưu tách biệt.
 - [ ] Không còn chữ “Vertex AI Express” trên giao diện.
+- [ ] `parseApiError` đọc `error.status` trước và kiểm tra `API_KEY_INVALID` **trước** `400` (xem mục VII.3).
+- [ ] Key `.env` không bị ghi xuống `localStorage`; `getActiveKey` không trả key đang `error`/`cooldown`.
+- [ ] Mọi hàm của key manager nhận `provider`; lỗi của provider này không ghi vào danh sách provider kia.
+- [ ] `initializeGeminiChat` không mặc định cứng `provider = 'gemini'`.
+- [ ] Prompt mỗi bước tự chứa dàn ý/ngữ cảnh, không phụ thuộc lịch sử chat.
+- [ ] Stream lỗi giữa chừng không chuyển model (tránh nhân đôi nội dung); bước chỉ được ghi nhận khi stream xong.
+- [ ] Có nút "Kiểm tra key" gọi `validateApiKey`.
 - [ ] Chạy test và `npm run build` thành công.
 
 ---
 
-## VII. THAM KHẢO CHÍNH THỨC
+## VII. CƠ CHẾ API ĐÃ TRIỂN KHAI — TRỢ LÝ VIẾT KHKT (24/10/2026)
+
+Mục này mô tả đúng mã nguồn hiện tại của app `trolyvietkhkt` sau đợt sửa lỗi 24/10/2026. Khi nhân bản sang app khác, đọc kèm phần **"11. Điểm lệch so với quy chuẩn"** ở cuối mục.
+
+### 1. File liên quan
+
+| File | Vai trò |
+|---|---|
+| `services/geminiService.ts` | Client factory, phân loại lỗi, fallback model, gọi stream, kiểm tra key (`validateApiKey`) |
+| `services/apiKeyManager.ts` | Danh sách key theo từng provider, cooldown, xoay key, key hệ thống từ `.env` |
+| `components/ApiKeyModal.tsx` | Chọn provider/model, nhập key, nút **"Kiểm tra key"** |
+| `App.tsx` → `streamWithKeyRotation()` | Lớp ngoài cùng: gọi AI, tự xoay key khi lỗi do key, nút **"Thử lại"** |
+| `constants.ts` | Danh sách model, `SYSTEM_INSTRUCTION`, `DATA_INTEGRITY_RULE` |
+| `services/integrityCheck.ts` | Quét số liệu trước khi xuất Word |
+
+### 2. Luồng một lần gọi AI
+
+```txt
+App.streamWithKeyRotation(prompt)
+ ├─ key = apiKeyManager.getActiveKey(provider)        // bỏ qua key đang lỗi/cooldown
+ ├─ geminiService.streamWithFallback(prompt)
+ │    └─ thử lần lượt: [model đang chọn] → danh sách fallback (loại trùng)
+ │         ├─ thành công                    → trả toàn văn
+ │         ├─ lỗi gắn với MODEL             → phát sự kiện 'switch' (hiện fallbackNotice) → thử model kế tiếp
+ │         ├─ lỗi khi ĐÃ stream một phần    → ném PartialStreamError, KHÔNG chuyển model
+ │         ├─ lỗi KEY / MẠNG / không rõ     → ném lỗi ra ngoài ngay
+ │         └─ finally                       → phát sự kiện 'done' (xoá fallbackNotice)
+ ├─ nếu lỗi gắn với KEY (sau khi đã thử hết model)
+ │    → apiKeyManager.markKeyError(key, loại lỗi, provider)
+ │    → hiện fallbackNotice "Đang tự động chuyển sang API key dự phòng..."
+ │    → lấy key kế tiếp CÙNG provider → gọi lại từ đầu (mỗi key thử tối đa 1 lần)
+ └─ hết key → hiện thông báo lỗi thân thiện + nút "Thử lại" (chạy lại đúng thao tác vừa lỗi)
+```
+
+Mọi tác vụ AI trong app (dàn ý, từng chương, phụ lục, gợi ý ở form, Trợ lý AI, chấm chất lượng) đều đi qua `sendMessageStream` / `sendSinglePromptStream` → `streamWithFallback`, nên dùng chung một cơ chế fallback và cùng hiện thông báo chuyển model.
+
+**Thông báo chuyển model/key (`fallbackNotice`):**
+
+```ts
+// geminiService.ts
+export type ModelFallbackEvent =
+  | { type: 'switch'; label: string; from: string; to: string; reason: string }
+  | { type: 'done'; label: string };
+export const setModelFallbackListener = (listener: ((e: ModelFallbackEvent) => void) | null) => { ... };
+
+// App.tsx — đăng ký một lần khi mount
+setModelFallbackListener(event => {
+  if (event.type === 'switch') {
+    setFallbackNotice(`Đang tự động chuyển từ ${event.from} sang ${event.to} (do ${event.from} ${event.reason})...`);
+  } else {
+    setFallbackNotice(null); // 'done': xoá ngay khi lần gọi kết thúc, kể cả khi lỗi
+  }
+});
+```
+
+- Lý do hiển thị theo loại lỗi: `đang bận` (5xx), `đã hết lượt sử dụng` (429), `đang bị giới hạn tốc độ`, `không khả dụng` (404), `không mở cho API key này` (403), `không nhận cấu hình yêu cầu` (400).
+- Banner vàng cố định ở đầu trang (`role="status"`, `aria-live="polite"`), hiện trên mọi màn hình kể cả form nhập liệu; không chặn thao tác.
+- Lỗi cuối cùng (sau khi hết model và hết key) vẫn hiện ở khung báo lỗi đỏ như cũ; banner vàng đã được xoá trước đó bởi sự kiện `done`.
+
+### 3. Phân loại lỗi (`parseApiError`) — thứ tự kiểm tra quan trọng
+
+Đọc **`error.status`** (số HTTP trong `ApiError` của SDK) trước; sau đó mới dò `"code": NNN` trong message. **Không** tìm chuỗi `"400"`, `"500"`... trong `JSON.stringify(error)` vì dễ khớp nhầm số bất kỳ trong thông báo.
+
+| Thứ tự | Dấu hiệu | Loại lỗi | Thử model khác? | Xử lý key |
+|---:|---|---|:---:|---|
+| 1 | `API_KEY_INVALID`, `API key not valid`, `API key expired` | `INVALID_API_KEY` | Không | Đánh dấu `error`, xoay key |
+| 2 | `401`, `UNAUTHENTICATED` | `INVALID_API_KEY` | Không | Đánh dấu `error`, xoay key |
+| 3 | `429`, `RESOURCE_EXHAUSTED`, `quota` | `QUOTA_EXCEEDED` (hoặc `RATE_LIMIT` nếu có "per minute") | **Có** | Sau khi hết model: cooldown 10 phút (`RATE_LIMIT`: 60 giây), xoay key |
+| 4 | `403`, `PERMISSION_DENIED` | `PERMISSION_DENIED` | **Có** | Sau khi hết model: đánh dấu `error`, xoay key |
+| 5 | `404`, `NOT_FOUND`, `not supported for generateContent` | `NOT_FOUND` | Có | Không đổi key |
+| 6 | `5xx`, `INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `overloaded`, `high demand` | `SERVER_ERROR` | Có | Không đổi key |
+| 7 | `400`, `INVALID_ARGUMENT` | `INVALID_ARGUMENT` | Có | Không đổi key |
+| 8 | `Failed to fetch`, `NetworkError`, `ERR_...` | `NETWORK_ERROR` | Không | Không đổi key |
+| 9 | Còn lại | `UNKNOWN` | Không | Không đổi key |
+
+Vì sao lỗi key phải kiểm tra **trước** `400`: Google trả key sai dưới dạng `400 INVALID_ARGUMENT` kèm `reason: API_KEY_INVALID`. Nếu kiểm tra `400` trước, người dùng chỉ thấy "Lỗi tham số (400)" và không biết phải đổi key.
+
+Vì sao `429` và `403` vẫn thử model khác trước khi đổi key:
+- Quota free tier tính **theo từng model**: hết lượt ở `gemini-3.6-flash` vẫn có thể còn lượt ở `gemini-3.5-flash-lite`.
+- `403` có thể chỉ do **model** bị giới hạn (ví dụ dòng 2.5 với tài khoản mới), không phải do key. Chỉ khi mọi model đều `403` mới coi là lỗi của key (thường do key bị giới hạn theo website/IP, hoặc dự án chưa bật API).
+
+Lỗi đã lưu dạng chuỗi trong `state.error` vẫn phân loại lại được, vì message của SDK chứa JSON `{"error":{"code":...,"status":...}}`.
+
+### 4. Quản lý key (`apiKeyManager`)
+
+**Vùng lưu trữ — hai provider tách biệt hoàn toàn:**
+
+| Khóa `localStorage` | Nội dung |
+|---|---|
+| `gemini_api_keys` | `{ keys: ApiKeyInfo[], currentIndex }` — chỉ key người dùng tự nhập cho Gemini |
+| `gemini_api_key` | Key người dùng chọn gần nhất cho Gemini (được ưu tiên dùng trước) |
+| `agent_platform_api_keys` | Như trên, cho Agent Platform |
+| `agent_platform_api_key` | Như trên, cho Agent Platform |
+| `google_ai_provider` | `gemini` hoặc `agent-platform` |
+| `selected_model` | Model đang chọn |
+
+**Key hệ thống (`.env`):**
+- `VITE_GEMINI_API_KEYS` → chỉ cho Gemini; `VITE_AGENT_PLATFORM_API_KEYS` → chỉ cho Agent Platform (danh sách cách nhau bằng dấu phẩy).
+- Chỉ giữ trong bộ nhớ (`source: 'env'`), **không bao giờ ghi xuống `localStorage`**. Bản cũ từng chép key `.env` vào `localStorage`; khi nạp, các bản sao đó được tự động loại bỏ.
+- Giao diện chỉ hiển thị **số lượng** key hệ thống, không hiển thị giá trị (kể cả dạng che).
+- ⚠️ Biến `VITE_*` vẫn bị Vite đóng gói vào JS gửi xuống trình duyệt. Muốn giấu key thật sự phải dùng proxy phía server.
+
+**Chọn key và cooldown:**
+- `getActiveKey(provider)` duyệt từ `currentIndex`, **bỏ qua** key có `status` là `error` hoặc `cooldown`; hết hạn cooldown thì tự kích hoạt lại.
+
+| Loại lỗi | Trạng thái key | Thời gian |
+|---|---|---|
+| `QUOTA_EXCEEDED` | `cooldown` | 10 phút |
+| `RATE_LIMIT` | `cooldown` | 60 giây |
+| `INVALID_API_KEY`, `PERMISSION_DENIED` | `error` | Đến khi người dùng kích hoạt lại |
+| Lỗi tạm thời khác (5xx, mạng...) | Vẫn `active`; chỉ `cooldown` 2 phút khi bị báo 3 lần liên tiếp | App hiện không gọi `markKeyError` cho các lỗi này (không phải lỗi của key) |
+
+**API chính** (mọi hàm đều nhận `provider` để không ghi nhầm danh sách):
+
+```ts
+apiKeyManager.useKey(key, provider);                  // thêm nếu chưa có + chọn làm key đang dùng
+apiKeyManager.getActiveKey(provider);                 // key còn hoạt động hoặc null
+apiKeyManager.markKeyError(key, errorType, provider); // đánh dấu + xoay sang key kế tiếp
+apiKeyManager.rotateToNextKey(reason, provider);
+apiKeyManager.resetAllKeys(provider);
+apiKeyManager.getEnvKeyCount(provider);               // số key hệ thống, không lộ giá trị
+```
+
+**Định dạng key:**
+
+```ts
+export const GOOGLE_AI_API_KEY_PATTERN = /^(?:AIza|AQ)[\w.\-]{20,}$/;
+```
+
+Chấp nhận `AIza...` (key AI Studio) và `AQ...` / `AQ.` (key mới, có thể chứa dấu chấm). Từ chối key có dấu cách hoặc quá ngắn. Định dạng key **không** quyết định provider: người dùng tự chọn tab Gemini hoặc Agent Platform.
+
+### 5. Prompt tự chứa — không dùng lịch sử chat
+
+- Mỗi lần gọi là một request `generateContentStream` độc lập (một lượt `user` + `systemInstruction`), **không** dùng `ai.chats.create({ history })`.
+- Prompt của mỗi chương luôn mang theo:
+  - thông tin đề tài;
+  - **dàn ý đã chốt** (lưu riêng trong state `outline`);
+  - tiêu đề và bảng của các phần đã viết (để giữ mạch, thống nhất số liệu);
+  - tài liệu tham khảo (cắt còn 20.000 ký tự cho chương; 80.000 cho dàn ý);
+  - giới hạn trang của riêng phần đó;
+  - `DATA_INTEGRITY_RULE`.
+- Lý do: lịch sử chat bị mất mỗi khi đổi key/model/provider hoặc khôi phục phiên (AI viết lạc dàn ý), và phình theo số chương (tốn token, dễ lỗi vượt context ở chương cuối).
+- `initializeGeminiChat(key, model, provider?)` chỉ lưu cấu hình; nếu không truyền `provider` thì lấy `apiKeyManager.getProvider()` (trước đây mặc định cứng `'gemini'` khiến key Agent Platform bị gửi nhầm endpoint).
+
+### 6. Stream lỗi giữa chừng
+
+- Nếu model đã trả về một phần rồi mới lỗi, `streamWithFallback` ném `PartialStreamError` (có `partialText`) và **không** chuyển model, tránh nội dung bị viết lại từ đầu và nhân đôi.
+- App chỉ ghi nhận bước (`state.step`) khi stream **hoàn tất**. Khi lỗi: nếu phần đó đã có bản cũ thì giữ bản cũ; nếu đang trống thì giữ phần dở dang để người dùng xem, rồi bấm "Thử lại".
+- Nội dung lưu theo từng phần (`sections[step]`); viết lại một bước chỉ thay đúng phần đó.
+
+### 7. Cấu hình sinh (`getGeminiGenerationConfig`)
+
+```ts
+getGeminiGenerationConfig(model, extraConfig, { provider, thinkingLevel })
+```
+
+| Model | Provider | Sampling | Thinking |
+|---|---|---|---|
+| `gemini-3*`, `gemini-flash-latest` | Gemini API | Không gửi `temperature`/`topP`/`topK` | `thinkingConfig: { thinkingLevel }` (MEDIUM hoặc LOW, xem bảng dưới) |
+| `gemini-3*` | Agent Platform | Không gửi `temperature`/`topP`/`topK` | Không gửi `thinkingConfig` |
+| `gemini-2*` | Cả hai | `temperature: 0.5`, `topK: 64`, `topP: 0.95` | `thinkingBudget: 2048` (không gửi `thinkingLevel`) |
+
+Không dùng `HIGH` làm mặc định (tốn token suy luận, dễ bị ngắt `503`/`504` khi viết tài liệu dài) và không dùng `MINIMAL` (`gemini-3.7/3.8-flash` trả `400`). Nếu một model không nhận `thinkingLevel` và trả `400`, cơ chế fallback tự chuyển model kế tiếp.
+
+**Mức suy luận theo tác vụ:**
+
+| Tác vụ | Hàm | `thinkingLevel` | Google Search |
+|---|---|---|---|
+| Lập dàn ý, viết lại dàn ý, viết từng chương | `sendMessageStream` (qua `streamWithKeyRotation`) | MEDIUM | Bật (chỉ Gemini API) |
+| Phụ lục | `sendSinglePromptStream` (qua `streamWithKeyRotation`) | MEDIUM | Tắt |
+| Trợ lý AI → tab "Tạo ý" (viết đoạn nội dung) | `sendSinglePromptStream` | MEDIUM | Tắt |
+| Trợ lý AI → sửa văn, chấm chất lượng (JSON), sửa lỗi tự động | `sendSinglePromptStream` | LOW (mặc định) | Tắt |
+| Form → gợi ý ý tưởng, tên đề tài, gợi ý từng ô | `sendSinglePromptStream` | LOW (mặc định) | Tắt |
+| Kiểm tra key (`validateApiKey`) | `generateContent` | LOW | Tắt |
+
+- Mặc định: `sendMessageStream` = MEDIUM, `sendSinglePromptStream` = LOW; truyền tham số thứ 5 `{ thinkingLevel: ThinkingLevel.MEDIUM }` khi tác vụ phụ là sinh nội dung dài.
+- `maxOutputTokens: 65536` cho mọi tác vụ sinh nội dung.
+- **Google Search chỉ bật với Gemini API.** Với Agent Platform, `streamWithFallback` tự tắt `tools` (`useSearch = options.useSearch && provider === 'gemini'`) cho đến khi xác nhận endpoint ở chế độ API key hỗ trợ grounding.
+
+### 8. Kiểm tra key (`validateApiKey`)
+
+```ts
+validateApiKey(apiKey, provider, preferredModel): Promise<{ ok, workingModel?, errorType?, message }>
+```
+
+- Gửi `generateContent` rất nhỏ ("Trả lời đúng một từ: OK", `maxOutputTokens: 64`) lần lượt qua chuỗi model, dùng cùng `getGeminiGenerationConfig` (thinkingLevel LOW) như lúc chạy thật để phát hiện sớm model không nhận cấu hình.
+- Dừng ngay khi gặp `INVALID_API_KEY` / `NETWORK_ERROR` (1 request, không đốt quota).
+- Trả về model đầu tiên gọi được; modal tự chọn model đó nếu khác model đang chọn.
+
+### 9. Danh sách model trong app
+
+```ts
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+export const DEFAULT_AGENT_PLATFORM_MODEL = 'gemini-3.6-flash';
+
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash',
+] as const;
+
+export const AGENT_PLATFORM_FALLBACK_MODELS = [
+  'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite',
+] as const;
+```
+
+### 10. Đã kiểm thử
+
+- `npx tsc --noEmit` và `vite build` thành công.
+- 14 kiểm thử logic: phân bổ trang; phân loại lỗi (key sai dạng 400, 429, 404, 503, 403, lỗi mạng, chuỗi số gây nhầm); key cooldown không bị trả lại; lỗi 5xx một lần không khoá key; hai provider không ghi lẫn nhau; parser bảng DOCX; bộ lọc xuất Word; quét liêm chính số liệu; prompt không còn lệnh tự sinh số liệu; cấu hình sinh (Gemini 3.x có `thinkingLevel`, Agent Platform không có, Gemini 2.x giữ sampling + `thinkingBudget`).
+- Trên trình duyệt (phản hồi Gemini giả lập): key sai → báo đúng "API Key không hợp lệ" sau đúng 1 request; hết quota → thử đủ 6 model, báo lỗi, bước không bị nhảy; "Thử lại" viết đúng phần vừa lỗi; viết lại một chương thay đúng chương đó.
+- Trên trình duyệt (giả lập `503` ở model đầu): banner "Đang tự động chuyển từ gemini-3.6-flash sang gemini-3.8-flash (do gemini-3.6-flash đang bận)..." hiện trong lúc chờ và tự ẩn khi nhận xong nội dung. Request Gemini API mang `thinkingLevel: "MEDIUM"` + `googleSearch`; request Agent Platform (`aiplatform.googleapis.com`) không có `tools` và không có `thinkingConfig`.
+- **Chưa** kiểm thử bằng API key thật (Gemini và Agent Platform).
+
+### 11. Điểm lệch so với quy chuẩn (mục I–VI) — cần quyết định khi đồng bộ
+
+| Quy chuẩn | App KHKT hiện tại | Ghi chú |
+|---|---|---|
+| Mặc định `gemini-3.8-flash` (mục I) | Mặc định `gemini-3.6-flash`, `3.8-flash` đứng thứ 2 | Giữ theo lựa chọn ban đầu của app; đổi bằng cách sửa `DEFAULT_*_MODEL` và đầu hai danh sách fallback |
+| Dừng ngay khi `403` (Gemini) và `400` (mục II) | Thử model khác trước | Do dòng 2.5 bị giới hạn theo tài khoản; `400` có thể chỉ do tham số không hợp với một model. Lỗi key sai (`API_KEY_INVALID`) vẫn dừng ngay |
+| `429` chỉ xoay key (mục II) | Thử model khác trước, hết model mới xoay key | Quota free tier tính theo từng model |
+| Đổi khóa `localStorage` model khi nâng cấp (mục V) | Vẫn dùng `selected_model`; model đã lưu không hợp lệ thì tự về mặc định | — |
+
+**Đã đồng bộ ngày 24/10/2026** (không còn lệch):
+- `thinkingLevel` MEDIUM cho bước sinh chính, LOW cho bước phụ trợ, chỉ gửi với Gemini API (mục IV) — xem VII.7.
+- Tắt `googleSearch` với Agent Platform (mục III) — xem VII.7.
+- Banner `fallbackNotice` khi chuyển model/key, tự xoá khi lần gọi kết thúc (mục II) — xem VII.2.
+
+---
+
+## VIII. THAM KHẢO CHÍNH THỨC
 
 - Latest models: https://ai.google.dev/gemini-api/docs/latest-model
 - Models: https://ai.google.dev/gemini-api/docs/models

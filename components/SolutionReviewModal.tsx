@@ -3,9 +3,10 @@ import { X, FileUp, RefreshCw, Download, Check, Loader2, FileText, Eye } from 'l
 import { Button } from './Button';
 import * as mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 
-// Configure PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
+// Worker PDF.js đóng gói cùng ứng dụng
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface SolutionReviewModalProps {
     isOpen: boolean;

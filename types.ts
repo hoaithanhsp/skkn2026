@@ -90,10 +90,29 @@ export interface ChatMessage {
   text: string;
 }
 
+// Các phần do AI viết, lưu tách biệt để viết lại một phần chỉ thay đúng phần đó
+export type WrittenSectionStep =
+  | GenerationStep.PART_II
+  | GenerationStep.PART_III_1
+  | GenerationStep.PART_III_2
+  | GenerationStep.PART_III_3
+  | GenerationStep.PART_III_4;
+
 export interface GenerationState {
+  // Bước cuối cùng đã HOÀN TẤT (chỉ cập nhật khi stream xong)
   step: GenerationStep;
-  messages: ChatMessage[];
-  fullDocument: string;
+  // Dàn ý đã chốt / đang chỉnh
+  outline: string;
+  // Nội dung từng phần II → III.4
+  sections: Partial<Record<WrittenSectionStep, string>>;
+  // Nội dung từ phiên lưu bản cũ (một chuỗi liền, không tách được theo phần)
+  legacyBody?: string;
+  // Bước đang được AI viết (null khi rảnh)
+  activeStep: GenerationStep | null;
+  // Nội dung đang stream của activeStep (chưa ghi nhận)
+  streamingText: string;
+  // Bước vừa lỗi (để nút "Thử lại" chạy lại đúng bước này)
+  failedStep: GenerationStep | null;
   isStreaming: boolean;
   error: string | null;
 }

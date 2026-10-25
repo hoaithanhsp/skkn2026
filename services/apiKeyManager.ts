@@ -1,8 +1,14 @@
 /**
  * API Key Manager - Quản lý nhiều API key với cơ chế xoay vòng
+ *
+ * - Key người dùng tự nhập (source 'user') được lưu localStorage.
+ * - Key hệ thống từ .env (source 'env') CHỈ giữ trong bộ nhớ, không bao giờ ghi xuống localStorage
+ *   và không hiển thị giá trị trên giao diện (api.md mục VII.4).
+ *   Lưu ý: biến VITE_* vẫn bị Vite đóng gói vào JS gửi xuống trình duyệt; muốn giấu key thật sự phải dùng proxy phía server.
  */
 
 import { isValidGoogleAiApiKey, maskGoogleAiApiKey } from './googleAiApiKey';
+import type { AiProvider } from '../constants';
 
 // Trạng thái của một API key
 export type ApiKeyStatus = 'active' | 'error' | 'cooldown';
@@ -12,6 +18,7 @@ export interface ApiKeyInfo {
     key: string;
     name: string;
     status: ApiKeyStatus;
+    source: 'user' | 'env';
     lastError?: string;
     errorCount: number;
     cooldownUntil?: number; // Timestamp khi hết cooldown
@@ -30,22 +37,21 @@ export interface ApiKeyRotationResult {
 export type KeyRotationCallback = (info: { fromKey: string; toKey: string; reason: string }) => void;
 export type AllKeysFailedCallback = () => void;
 
-const MAX_KEYS = 16; // Tăng giới hạn để chứa cả backup keys
-const COOLDOWN_DURATION = 5 * 60 * 1000; // 5 phút cooldown cho key bị lỗi quota
-const MAX_ERROR_COUNT = 1; // Xoay key ngay lập tức khi có lỗi quota (1 lần)
+const MAX_USER_KEYS = 16;
+const QUOTA_COOLDOWN = 10 * 60 * 1000; // 10 phút cho lỗi hết quota
+const RATE_LIMIT_COOLDOWN = 60 * 1000; // 60 giây cho lỗi giới hạn tốc độ
 
 // Đọc danh sách API key từ biến môi trường (.env)
-const getEnvKeys = (envVarName: string = 'VITE_GEMINI_API_KEYS'): { key: string; name: string }[] => {
+const getEnvKeys = (envVarName: 'VITE_GEMINI_API_KEYS' | 'VITE_AGENT_PLATFORM_API_KEYS'): string[] => {
     const envKeys = import.meta.env[envVarName] || '';
     if (!envKeys) return [];
-    return envKeys
-        .split(',')
-        .map((k: string) => k.trim())
-        .filter((k: string) => isValidGoogleAiApiKey(k))
-        .map((k: string, i: number) => ({ key: k, name: `Key ${i + 1}` }));
+    return Array.from(new Set(
+        envKeys
+            .split(',')
+            .map((k: string) => k.trim())
+            .filter((k: string) => isValidGoogleAiApiKey(k))
+    ));
 };
-
-// Danh sách API key dự phòng - đọc từ .env (VITE_GEMINI_API_KEYS)
 
 class ApiKeyManager {
     private keys: ApiKeyInfo[] = [];
@@ -54,106 +60,111 @@ class ApiKeyManager {
     private onAllKeysFailed?: AllKeysFailedCallback;
     private readonly storageKey: string;
     private readonly legacyKeyName: string;
-    private readonly backupKeys: { key: string; name: string }[];
+    private readonly envKeys: string[];
 
-    constructor(
-        storageKey: string = 'gemini_api_keys',
-        legacyKeyName: string = 'gemini_api_key',
-        backupKeys: { key: string; name: string }[] = [],
-    ) {
+    constructor(storageKey: string, legacyKeyName: string, envKeys: string[] = []) {
         this.storageKey = storageKey;
         this.legacyKeyName = legacyKeyName;
-        this.backupKeys = Array.isArray(backupKeys) ? backupKeys : [];
+        this.envKeys = envKeys;
         this.loadFromStorage();
     }
 
-    /**
-     * Đăng ký callback khi có key rotation
-     */
     setOnKeyRotation(callback: KeyRotationCallback) {
         this.onKeyRotation = callback;
     }
 
-    /**
-     * Đăng ký callback khi tất cả key đều fail
-     */
     setOnAllKeysFailed(callback: AllKeysFailedCallback) {
         this.onAllKeysFailed = callback;
     }
 
     /**
-     * Load danh sách key từ localStorage
+     * Load danh sách key người dùng từ localStorage, sau đó nạp key hệ thống (.env) vào bộ nhớ.
      */
     loadFromStorage(): void {
+        const envSet = new Set(this.envKeys);
+        this.keys = [];
+        this.currentIndex = 0;
+        let removedEnvCopies = false;
+
         try {
             const stored = localStorage.getItem(this.storageKey);
             if (stored) {
                 const data = JSON.parse(stored);
-                this.keys = Array.isArray(data?.keys) ? data.keys : [];
-                this.currentIndex = Number.isInteger(data?.currentIndex) ? data.currentIndex : 0;
-
-                // Reset các key đã hết cooldown
-                this.checkAndResetCooldowns();
+                const storedKeys: any[] = Array.isArray(data?.keys) ? data.keys : [];
+                for (const item of storedKeys) {
+                    const key = typeof item?.key === 'string' ? item.key.trim() : '';
+                    if (!key || !isValidGoogleAiApiKey(key)) continue;
+                    // Bản cũ từng chép key .env vào localStorage → loại bỏ bản sao đó
+                    if (envSet.has(key) || item?.source === 'env') {
+                        removedEnvCopies = true;
+                        continue;
+                    }
+                    if (this.keys.some(k => k.key === key)) continue;
+                    this.keys.push({
+                        key,
+                        name: typeof item.name === 'string' && item.name ? item.name : `Key ${this.keys.length + 1}`,
+                        status: item.status === 'error' || item.status === 'cooldown' ? item.status : 'active',
+                        source: 'user',
+                        lastError: item.lastError,
+                        errorCount: Number(item.errorCount) || 0,
+                        cooldownUntil: item.cooldownUntil,
+                        addedAt: Number(item.addedAt) || Date.now(),
+                    });
+                }
+                if (Number.isInteger(data?.currentIndex)) {
+                    this.currentIndex = data.currentIndex;
+                }
             }
 
-            // Migration: nếu có key cũ theo format cũ
-            const oldKey = localStorage.getItem(this.legacyKeyName);
-            if (oldKey && this.keys.length === 0) {
-                this.addKey(oldKey, 'Key mặc định');
+            // Migration: key đơn lẻ theo format cũ (gemini_api_key / agent_platform_api_key)
+            const legacyKey = localStorage.getItem(this.legacyKeyName)?.trim();
+            if (legacyKey && envSet.has(legacyKey)) {
+                localStorage.removeItem(this.legacyKeyName);
+            } else if (legacyKey && isValidGoogleAiApiKey(legacyKey) && !this.keys.some(k => k.key === legacyKey)) {
+                this.keys.unshift(this.createKeyInfo(legacyKey, 'Key đã lưu', 'user'));
+                this.currentIndex = 0;
             }
-
-            // Tự động inject backup keys nếu chưa có
-            this.injectBackupKeys();
         } catch (e) {
             console.error('Lỗi load API keys:', e);
             this.keys = [];
             this.currentIndex = 0;
-            // Vẫn inject backup keys khi lỗi
-            this.injectBackupKeys();
         }
-    }
 
-    /**
-     * Tự động thêm các backup API key dự phòng (nếu chưa tồn tại)
-     */
-    private injectBackupKeys(): void {
-        let added = 0;
-        for (const backup of this.backupKeys) {
-            // Chỉ thêm nếu key chưa tồn tại trong danh sách
-            if (!this.keys.some(k => k.key === backup.key)) {
-                if (this.keys.length < MAX_KEYS) {
-                    this.keys.push({
-                        key: backup.key,
-                        name: backup.name,
-                        status: 'active',
-                        errorCount: 0,
-                        addedAt: Date.now(),
-                    });
-                    added++;
-                }
+        // Key hệ thống: chỉ trong bộ nhớ
+        this.envKeys.forEach((key, i) => {
+            if (!this.keys.some(k => k.key === key)) {
+                this.keys.push(this.createKeyInfo(key, `Key hệ thống ${i + 1}`, 'env'));
             }
+        });
+
+        if (this.currentIndex >= this.keys.length || this.currentIndex < 0) {
+            this.currentIndex = 0;
         }
-        if (added > 0) {
-            console.log(`🔑 Đã thêm ${added} backup API key dự phòng`);
-            this.saveToStorage();
-        }
+
+        this.checkAndResetCooldowns();
+        if (removedEnvCopies) this.saveToStorage();
+    }
+
+    private createKeyInfo(key: string, name: string, source: 'user' | 'env'): ApiKeyInfo {
+        return { key, name, status: 'active', source, errorCount: 0, addedAt: Date.now() };
     }
 
     /**
-     * Lưu danh sách key vào localStorage
+     * Lưu danh sách key NGƯỜI DÙNG vào localStorage (không bao giờ ghi key .env)
      */
     saveToStorage(): void {
         try {
-            const data = {
-                keys: this.keys,
+            const userKeys = this.keys.filter(k => k.source === 'user');
+            localStorage.setItem(this.storageKey, JSON.stringify({
+                keys: userKeys,
                 currentIndex: this.currentIndex
-            };
-            localStorage.setItem(this.storageKey, JSON.stringify(data));
+            }));
 
-            // Cập nhật key cũ để tương thích ngược
-            const activeKey = this.getActiveKey();
-            if (activeKey) {
-                localStorage.setItem(this.legacyKeyName, activeKey);
+            const current = this.keys[this.currentIndex];
+            if (current?.source === 'user') {
+                localStorage.setItem(this.legacyKeyName, current.key);
+            } else if (userKeys.length === 0) {
+                localStorage.removeItem(this.legacyKeyName);
             }
         } catch (e) {
             console.error('Lỗi lưu API keys:', e);
@@ -168,7 +179,7 @@ class ApiKeyManager {
         let hasChanges = false;
 
         this.keys.forEach(keyInfo => {
-            if (keyInfo.status === 'cooldown' && keyInfo.cooldownUntil && keyInfo.cooldownUntil <= now) {
+            if (keyInfo.status === 'cooldown' && (!keyInfo.cooldownUntil || keyInfo.cooldownUntil <= now)) {
                 keyInfo.status = 'active';
                 keyInfo.errorCount = 0;
                 keyInfo.cooldownUntil = undefined;
@@ -182,150 +193,124 @@ class ApiKeyManager {
     }
 
     /**
-     * Thêm một API key mới
+     * Thêm một API key mới (do người dùng nhập)
      */
     addKey(key: string, name?: string): { success: boolean; message: string } {
-        // Kiểm tra đã đạt giới hạn chưa
-        if (this.keys.length >= MAX_KEYS) {
-            return { success: false, message: `Đã đạt giới hạn ${MAX_KEYS} key` };
-        }
-
-        // Kiểm tra key đã tồn tại chưa
         const trimmedKey = key.trim();
+        if (this.keys.filter(k => k.source === 'user').length >= MAX_USER_KEYS) {
+            return { success: false, message: `Đã đạt giới hạn ${MAX_USER_KEYS} key` };
+        }
         if (this.keys.some(k => k.key === trimmedKey)) {
             return { success: false, message: 'Key này đã tồn tại' };
         }
-
-        // Validate Google AI API key format (legacy AIzaSy and newer AQ keys)
         if (!isValidGoogleAiApiKey(trimmedKey)) {
             return { success: false, message: 'Key không hợp lệ. Key phải bắt đầu bằng "AIzaSy..." hoặc "AQ..."' };
         }
 
-        const newKey: ApiKeyInfo = {
-            key: trimmedKey,
-            name: name?.trim() || `Key ${this.keys.length + 1}`,
-            status: 'active',
-            errorCount: 0,
-            addedAt: Date.now()
-        };
-
-        this.keys.push(newKey);
+        this.keys.push(this.createKeyInfo(trimmedKey, name?.trim() || `Key ${this.keys.length + 1}`, 'user'));
         this.saveToStorage();
-
         return { success: true, message: 'Đã thêm key thành công' };
     }
 
     /**
-     * Xóa một API key
+     * Thêm key (nếu chưa có) và chọn làm key đang dùng; kích hoạt lại nếu đang lỗi/cooldown.
+     */
+    useKey(key: string): { success: boolean; message: string } {
+        const trimmedKey = key.trim();
+        if (!isValidGoogleAiApiKey(trimmedKey)) {
+            return { success: false, message: 'Key không hợp lệ. Key phải bắt đầu bằng "AIzaSy..." hoặc "AQ..."' };
+        }
+        let index = this.keys.findIndex(k => k.key === trimmedKey);
+        if (index === -1) {
+            this.keys.unshift(this.createKeyInfo(trimmedKey, 'Key của bạn', 'user'));
+            index = 0;
+        }
+        return this.setActiveKey(index);
+    }
+
+    /**
+     * Xóa một API key người dùng (key hệ thống không xóa được)
      */
     removeKey(key: string): { success: boolean; message: string } {
-        const index = this.keys.findIndex(k => k.key === key);
+        const index = this.keys.findIndex(k => k.key === key && k.source === 'user');
         if (index === -1) {
             return { success: false, message: 'Không tìm thấy key' };
         }
 
-        // Nếu xóa key đang active, chuyển sang key tiếp theo
-        if (index === this.currentIndex) {
-            if (this.keys.length > 1) {
-                this.currentIndex = (this.currentIndex + 1) % (this.keys.length - 1);
-            } else {
-                this.currentIndex = 0;
-            }
-        } else if (index < this.currentIndex) {
-            this.currentIndex--;
-        }
-
         this.keys.splice(index, 1);
+        if (index < this.currentIndex || this.currentIndex >= this.keys.length) {
+            this.currentIndex = Math.max(0, this.currentIndex - 1);
+        }
         this.saveToStorage();
-
         return { success: true, message: 'Đã xóa key' };
     }
 
     /**
-     * Lấy key đang active
+     * Lấy key đang dùng; bỏ qua key đang 'error' hoặc 'cooldown'
      */
     getActiveKey(): string | null {
         this.checkAndResetCooldowns();
+        if (this.keys.length === 0) return null;
 
-        if (this.keys.length === 0) {
-            return null;
-        }
-
-        // Tìm key active gần nhất từ currentIndex
         for (let i = 0; i < this.keys.length; i++) {
             const idx = (this.currentIndex + i) % this.keys.length;
-            const keyInfo = this.keys[idx];
-            if (keyInfo.status === 'active') {
+            if (this.keys[idx].status === 'active') {
                 this.currentIndex = idx;
-                return keyInfo.key;
+                return this.keys[idx].key;
             }
         }
-
         return null;
     }
 
     /**
-     * Đánh dấu key bị lỗi và xoay sang key tiếp theo
+     * Đánh dấu key bị lỗi (chỉ với lỗi gắn với KEY) và xoay sang key tiếp theo.
+     * Lỗi tạm thời của model/máy chủ/mạng không phải lỗi của key → giữ nguyên trạng thái.
      */
     markKeyError(key: string, errorType: string): ApiKeyRotationResult {
         const keyInfo = this.keys.find(k => k.key === key);
         if (!keyInfo) {
-            return { success: false, hasMoreKeys: false, message: 'Không tìm thấy key' };
+            return this.rotateToNextKey(errorType);
         }
 
         keyInfo.lastError = errorType;
 
-        if (errorType === 'MODEL_OVERLOADED' || errorType === 'TRANSIENT_SERVER_ERROR' || errorType === 'MODEL_NOT_FOUND') {
+        if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
+            const duration = errorType === 'RATE_LIMIT' ? RATE_LIMIT_COOLDOWN : QUOTA_COOLDOWN;
+            keyInfo.status = 'cooldown';
+            keyInfo.errorCount++;
+            keyInfo.cooldownUntil = Date.now() + duration;
+            console.log(`⏸️ Key ${this.maskKey(key)} cooldown ${Math.round(duration / 1000)} giây do ${errorType}`);
+        } else if (errorType === 'INVALID_API_KEY' || errorType === 'PERMISSION_DENIED') {
+            keyInfo.status = 'error';
+            keyInfo.errorCount++;
+            console.log(`❌ Key ${this.maskKey(key)} bị đánh dấu lỗi (${errorType})`);
+        } else {
+            // Không phải lỗi của key: không khóa key
             this.saveToStorage();
-            console.log(`⚠️ Model Gemini đang quá tải hoặc lỗi máy chủ tạm thời (${errorType}); key ${this.maskKey(key)} vẫn được giữ active`);
             return {
                 success: false,
                 hasMoreKeys: this.hasAvailableKeys(),
-                message: 'Model Gemini đang quá tải tạm thời; API key vẫn hoạt động.'
+                message: 'Lỗi tạm thời không do API key; key vẫn được giữ hoạt động.'
             };
         }
 
-        keyInfo.errorCount++;
-
-        // Với lỗi QUOTA_EXCEEDED hoặc RATE_LIMIT: đưa vào cooldown NGAY LẬP TỨC và xoay key
-        if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
-            keyInfo.status = 'cooldown';
-            keyInfo.cooldownUntil = Date.now() + COOLDOWN_DURATION;
-            console.log(`⏸️ Key ${this.maskKey(key)} đã được đưa vào cooldown ${COOLDOWN_DURATION / 60000} phút do ${errorType}`);
-        } else if (errorType === 'INVALID_API_KEY') {
-            // Invalid key thì đánh dấu error ngay (không cooldown, cần xóa hoặc sửa key)
-            keyInfo.status = 'error';
-            console.log(`❌ Key ${this.maskKey(key)} không hợp lệ, đã đánh dấu lỗi`);
-        } else if (keyInfo.errorCount >= MAX_ERROR_COUNT) {
-            // Các lỗi khác: đưa vào cooldown sau MAX_ERROR_COUNT lần
-            keyInfo.status = 'cooldown';
-            keyInfo.cooldownUntil = Date.now() + COOLDOWN_DURATION;
-        }
-
         this.saveToStorage();
-
-        // Thử xoay sang key tiếp theo
         return this.rotateToNextKey(errorType);
     }
 
     /**
-     * Xoay sang key tiếp theo
+     * Xoay sang key tiếp theo còn hoạt động
      */
     rotateToNextKey(reason: string = 'manual'): ApiKeyRotationResult {
         this.checkAndResetCooldowns();
-
         const fromKey = this.keys[this.currentIndex]?.key;
 
-        // Tìm key active tiếp theo
         for (let i = 1; i <= this.keys.length; i++) {
             const nextIndex = (this.currentIndex + i) % this.keys.length;
             const nextKey = this.keys[nextIndex];
-
-            if (nextKey.status === 'active') {
+            if (nextKey.status === 'active' && nextKey.key !== fromKey) {
                 this.currentIndex = nextIndex;
                 this.saveToStorage();
-
-                // Gọi callback
                 if (this.onKeyRotation && fromKey) {
                     this.onKeyRotation({
                         fromKey: this.maskKey(fromKey),
@@ -333,7 +318,6 @@ class ApiKeyManager {
                         reason
                     });
                 }
-
                 return {
                     success: true,
                     hasMoreKeys: true,
@@ -343,29 +327,15 @@ class ApiKeyManager {
             }
         }
 
-        // Không có key nào available
-        if (this.onAllKeysFailed) {
-            this.onAllKeysFailed();
-        }
-
-        return {
-            success: false,
-            hasMoreKeys: false,
-            message: 'Tất cả API key đều không khả dụng'
-        };
+        if (this.onAllKeysFailed) this.onAllKeysFailed();
+        return { success: false, hasMoreKeys: false, message: 'Tất cả API key đều không khả dụng' };
     }
 
-    /**
-     * Lấy tất cả key (ẩn bớt ký tự)
-     */
     getAllKeys(): ApiKeyInfo[] {
         this.checkAndResetCooldowns();
         return [...this.keys];
     }
 
-    /**
-     * Lấy số lượng key theo trạng thái
-     */
     getKeyStats(): { total: number; active: number; error: number; cooldown: number } {
         this.checkAndResetCooldowns();
         return {
@@ -377,55 +347,48 @@ class ApiKeyManager {
     }
 
     /**
-     * Reset key về trạng thái active
+     * Số key hệ thống (.env) — không lộ giá trị
      */
+    getEnvKeyCount(): number {
+        return this.envKeys.length;
+    }
+
+    isEnvKey(key: string): boolean {
+        return this.envKeys.includes(key.trim());
+    }
+
     resetKey(key: string): { success: boolean; message: string } {
         const keyInfo = this.keys.find(k => k.key === key);
         if (!keyInfo) {
             return { success: false, message: 'Không tìm thấy key' };
         }
-
         keyInfo.status = 'active';
         keyInfo.errorCount = 0;
         keyInfo.cooldownUntil = undefined;
         keyInfo.lastError = undefined;
-
         this.saveToStorage();
         return { success: true, message: 'Đã kích hoạt lại key' };
     }
 
-    /**
-     * Cập nhật tên key
-     */
     updateKeyName(key: string, newName: string): { success: boolean; message: string } {
         const keyInfo = this.keys.find(k => k.key === key);
         if (!keyInfo) {
             return { success: false, message: 'Không tìm thấy key' };
         }
-
         keyInfo.name = newName.trim() || keyInfo.name;
         this.saveToStorage();
         return { success: true, message: 'Đã cập nhật tên key' };
     }
 
-    /**
-     * Ẩn bớt ký tự của key để hiển thị
-     */
     maskKey(key: string): string {
         return maskGoogleAiApiKey(key);
     }
 
-    /**
-     * Kiểm tra còn key khả dụng không
-     */
     hasAvailableKeys(): boolean {
         this.checkAndResetCooldowns();
         return this.keys.some(k => k.status === 'active');
     }
 
-    /**
-     * Lấy index của key hiện tại
-     */
     getCurrentIndex(): number {
         return this.currentIndex;
     }
@@ -434,36 +397,25 @@ class ApiKeyManager {
      * Đặt key cụ thể làm active (theo index hoặc key string)
      */
     setActiveKey(keyOrIndex: string | number): { success: boolean; message: string } {
-        let index: number;
-
-        if (typeof keyOrIndex === 'number') {
-            index = keyOrIndex;
-        } else {
-            index = this.keys.findIndex(k => k.key === keyOrIndex);
-        }
+        const index = typeof keyOrIndex === 'number'
+            ? keyOrIndex
+            : this.keys.findIndex(k => k.key === keyOrIndex);
 
         if (index < 0 || index >= this.keys.length) {
             return { success: false, message: 'Key không tồn tại' };
         }
 
         const keyInfo = this.keys[index];
-        if (keyInfo.status !== 'active') {
-            // Reset key về active nếu cần
-            keyInfo.status = 'active';
-            keyInfo.errorCount = 0;
-            keyInfo.cooldownUntil = undefined;
-            keyInfo.lastError = undefined;
-        }
+        keyInfo.status = 'active';
+        keyInfo.errorCount = 0;
+        keyInfo.cooldownUntil = undefined;
+        keyInfo.lastError = undefined;
 
         this.currentIndex = index;
         this.saveToStorage();
-        console.log(`✅ Đã đặt key ${keyInfo.name} (${this.maskKey(keyInfo.key)}) làm active`);
         return { success: true, message: `Đã chuyển sang key: ${keyInfo.name}` };
     }
 
-    /**
-     * Reset tất cả key về trạng thái active
-     */
     resetAllKeys(): { success: boolean; message: string } {
         let resetCount = 0;
         this.keys.forEach(keyInfo => {
@@ -475,29 +427,14 @@ class ApiKeyManager {
                 resetCount++;
             }
         });
-
         this.saveToStorage();
-        console.log(`🔄 Đã reset ${resetCount} key về trạng thái active`);
         return { success: true, message: `Đã reset ${resetCount} key` };
-    }
-
-    /**
-     * Lấy key tiếp theo (không xoay, chỉ để xem trước)
-     */
-    getNextAvailableKey(): string | null {
-        this.checkAndResetCooldowns();
-
-        for (let i = 1; i <= this.keys.length; i++) {
-            const nextIndex = (this.currentIndex + i) % this.keys.length;
-            const nextKey = this.keys[nextIndex];
-            if (nextKey.status === 'active') {
-                return nextKey.key;
-            }
-        }
-        return null;
     }
 }
 
-// Export singleton instance
+// Export singleton instance — mỗi provider một vùng key riêng
 export const apiKeyManager = new ApiKeyManager('gemini_api_keys', 'gemini_api_key', getEnvKeys('VITE_GEMINI_API_KEYS'));
 export const agentPlatformApiKeyManager = new ApiKeyManager('agent_platform_api_keys', 'agent_platform_api_key', getEnvKeys('VITE_AGENT_PLATFORM_API_KEYS'));
+
+export const getKeyManager = (provider: AiProvider) =>
+    provider === 'agent-platform' ? agentPlatformApiKeyManager : apiKeyManager;

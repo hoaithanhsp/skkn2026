@@ -1,33 +1,35 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { UserInfo, GenerationStep, GenerationState, SKKNTemplate } from './types';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
+import { UserInfo, GenerationStep, GenerationState, SKKNTemplate, WrittenSectionStep } from './types';
 import {
   STEPS_INFO,
   SECTION_III_1_PROMPT,
-  FALLBACK_MODELS,
-  AGENT_PLATFORM_MODELS,
   HIGHER_ED_LEVELS,
   HIGHER_ED_SYSTEM_INSTRUCTION,
+  DATA_INTEGRITY_RULE,
   AiProvider,
   GEMINI_MODEL_STORAGE_KEY,
-  LEGACY_GEMINI_MODEL_STORAGE_KEY
+  LEGACY_GEMINI_MODEL_STORAGE_KEY,
+  getSelectableModels,
+  getDefaultModel
 } from './constants';
 import {
   initializeGeminiChat,
-  sendMessageStream,
+  streamGenerate,
   getFriendlyErrorMessage,
   parseApiError,
-  getChatHistory,
-  setChatHistory,
-  setOnFallbackNotice
+  setOnFallbackNotice,
+  setOnActiveKeyChange,
+  PartialStreamError
 } from './services/geminiService';
-import { apiKeyManager, agentPlatformApiKeyManager } from './services/apiKeyManager';
-import { isValidGoogleAiApiKey } from './services/googleAiApiKey';
+import { getKeyManager } from './services/apiKeyManager';
+import { checkDataIntegrity } from './services/integrityCheck';
+import { computePageAllocation, formatPages, SectionKey } from './services/pageAllocation';
+import { hasValidAuthSession, saveAuthSession } from './services/auth';
 import { SKKNForm } from './components/SKKNForm';
 import { DocumentPreview } from './components/DocumentPreview';
 import { Button } from './components/Button';
 import { ApiKeyModal } from './components/ApiKeyModal';
-// SolutionReviewModal removed - mẫu mới không cần review từng giải pháp
-import { Download, ChevronRight, Wand2, FileText, CheckCircle, RefreshCw, Settings, AlertTriangle, Save, Trash2, XCircle, Loader2 } from 'lucide-react';
+import { Download, ChevronRight, Wand2, FileText, CheckCircle, RefreshCw, Settings, AlertTriangle, Save, Trash2, XCircle, Loader2, ShieldAlert } from 'lucide-react';
 
 import { LockScreen } from './components/LockScreen';
 
@@ -44,10 +46,25 @@ const STEP_PROGRESS: Record<number, { percent: number; label: string }> = {
   [GenerationStep.COMPLETED]: { percent: 100, label: 'Hoàn thành!' },
 };
 
-// Helper: Truncate text dài cho AI prompt - giữ phần đầu (nội dung chính) và thông báo lược bớt
-const MAX_REF_DOCS_FOR_PROMPT = 80000; // ~80K ký tự tối đa cho tài liệu tham khảo trong prompt
+const WRITTEN_STEPS: WrittenSectionStep[] = [
+  GenerationStep.PART_II,
+  GenerationStep.PART_III_1,
+  GenerationStep.PART_III_2,
+  GenerationStep.PART_III_3,
+  GenerationStep.PART_III_4,
+];
 
-const truncateForPrompt = (text: string, maxChars: number = MAX_REF_DOCS_FOR_PROMPT): string => {
+const isWrittenStep = (step: GenerationStep): step is WrittenSectionStep =>
+  (WRITTEN_STEPS as GenerationStep[]).includes(step);
+
+const SECTION_SEPARATOR = '\n\n---\n\n';
+const PART_I_HEADING = '## I. THÔNG TIN CHUNG VỀ SÁNG KIẾN';
+
+// Helper: Truncate text dài cho AI prompt - giữ phần đầu (nội dung chính) và thông báo lược bớt
+const MAX_REF_DOCS_FOR_OUTLINE = 80000; // dàn ý cần đọc rộng
+const MAX_REF_DOCS_FOR_SECTION = 20000; // mỗi phần chỉ cần ý chính
+
+const truncateForPrompt = (text: string, maxChars: number): string => {
   if (!text || text.length <= maxChars) return text;
 
   const truncated = text.substring(0, maxChars);
@@ -59,156 +76,189 @@ const truncateForPrompt = (text: string, maxChars: number = MAX_REF_DOCS_FOR_PRO
 
 // SessionStorage key cho tài liệu tham khảo lớn
 const SESSION_REF_DOCS_KEY = 'skkn_ref_docs';
-const SESSION_REF_NAMES_KEY = 'skkn_ref_file_names';
 
 // LocalStorage key cho lưu/khôi phục phiên làm việc
 const SESSION_SAVE_KEY = 'skkn_session_data';
 
-// Interface cho session data
+// Phiên lưu v2: nội dung tách theo từng phần. Phiên v1 (bản cũ) chỉ có fullDocument.
 interface SessionData {
+  version?: 2;
   userInfo: Omit<UserInfo, 'referenceDocuments'> & { hasReferenceDocuments: boolean };
   state: {
     step: GenerationStep;
-    messages: Array<{ role: string; text: string }>;
-    fullDocument: string;
+    outline?: string;
+    sections?: GenerationState['sections'];
+    legacyBody?: string;
+    fullDocument?: string;
   };
   appendixDocument: string;
   outlineFeedback: string;
-  chatHistory: any[];
   savedAt: string;
 }
 
+type RetryAction =
+  | { kind: 'outline-new' }
+  | { kind: 'outline-regenerate'; feedback: string }
+  | { kind: 'section'; step: WrittenSectionStep };
+
+const buildPartIMarkdown = (userInfo: UserInfo) => `${PART_I_HEADING}
+
+**1. Tên sáng kiến:** ${userInfo.topic}
+
+**2. Lĩnh vực áp dụng sáng kiến:** ${userInfo.fieldOfApplication || userInfo.subject}
+
+**3. Tác giả:**
+- Họ và tên: ${userInfo.authorName || '...........................'}
+- Ngày tháng/năm sinh: ${userInfo.authorDob || '...........................'}
+- Chức vụ, đơn vị công tác: ${userInfo.authorPosition || '...........................'}
+- Điện thoại: ${userInfo.authorPhone || '...........................'}
+
+${userInfo.coAuthorName ? `**4. Đồng tác giả:**
+- Họ và tên: ${userInfo.coAuthorName}
+- Ngày tháng/năm sinh: ${userInfo.coAuthorDob || '...........................'}
+- Chức vụ, đơn vị công tác: ${userInfo.coAuthorPosition || '...........................'}
+- Điện thoại: ${userInfo.coAuthorPhone || '...........................'}` : '**4. Đồng tác giả:** Không có'}
+
+**5. Đơn vị áp dụng sáng kiến:**
+- Tên đơn vị: ${userInfo.applicationUnit || userInfo.school}
+- Địa chỉ: ${userInfo.applicationAddress || userInfo.location}
+- Điện thoại: ${userInfo.applicationPhone || '...........................'}`;
+
+// Nội dung thân bài (Phần II → III.4) — đúng phần sẽ xuất Word
+const composeBody = (state: GenerationState, includeStreaming: boolean): string => {
+  const parts: string[] = [];
+  if (state.legacyBody?.trim()) parts.push(state.legacyBody.trim());
+  for (const step of WRITTEN_STEPS) {
+    const text = includeStreaming && state.isStreaming && state.activeStep === step
+      ? state.streamingText
+      : state.sections[step];
+    if (text?.trim()) parts.push(text.trim());
+  }
+  return parts.join(SECTION_SEPARATOR);
+};
+
+// Tiêu đề và bảng của các phần đã viết — giúp AI giữ mạch, thống nhất số liệu mà không gửi lại toàn văn
+const summarizeWrittenSections = (state: GenerationState, beforeStep: GenerationStep): string => {
+  const blocks: string[] = [];
+  const texts = [
+    state.legacyBody || '',
+    ...WRITTEN_STEPS.filter(step => step < beforeStep).map(step => state.sections[step] || '')
+  ];
+  for (const text of texts) {
+    const lines = text.split('\n').filter(line => /^\s*(#{1,4}\s|\|)/.test(line) || /^\s*\*\*[^*]+\*\*\s*$/.test(line));
+    if (lines.length > 0) blocks.push(lines.join('\n'));
+  }
+  const summary = blocks.join('\n\n');
+  return summary.length > 6000 ? summary.slice(0, 6000) + '\n[...]' : summary;
+};
+
+// Chuyển phiên lưu bản cũ (một chuỗi fullDocument) sang cấu trúc mới
+const migrateLegacyDocument = (fullDocument: string): { outline: string; legacyBody?: string } => {
+  const markerIndex = fullDocument.indexOf(PART_I_HEADING);
+  if (markerIndex < 0) return { outline: fullDocument };
+
+  const outline = fullDocument.slice(0, markerIndex).replace(/\n*-{3,}\s*$/, '').trim();
+  const rest = fullDocument.slice(markerIndex);
+  const partIIIndex = rest.search(/^\s*(?:#{1,4}\s*|\*\*\s*)(?:PHẦN\s+)?II[.:\s]/m);
+  return {
+    outline,
+    legacyBody: partIIIndex >= 0 ? rest.slice(partIIIndex).trim() : undefined
+  };
+};
+
+const readStoredProvider = (): AiProvider => {
+  const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
+  // Bản cũ từng lưu 'vertex' → chuyển về Gemini mặc định, yêu cầu người dùng xác nhận lại
+  const provider: AiProvider = rawProvider === 'agent-platform' ? 'agent-platform' : 'gemini';
+  localStorage.setItem('google_ai_provider', provider);
+  localStorage.removeItem('ai_provider');
+  return provider;
+};
+
+const INITIAL_STATE: GenerationState = {
+  step: GenerationStep.INPUT_FORM,
+  outline: '',
+  sections: {},
+  legacyBody: undefined,
+  activeStep: null,
+  streamingText: '',
+  failedStep: null,
+  isStreaming: false,
+  error: null
+};
+
+// Đọc cấu hình đã lưu một lần khi mở app (dùng làm giá trị khởi tạo state, không cần effect)
+const loadInitialAppConfig = () => {
+  const provider = readStoredProvider();
+
+  // Xóa key lưu model cũ để nâng cấp model mặc định
+  localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+  localStorage.removeItem('selected_model');
+
+  const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
+  const model = savedModel && getSelectableModels(provider).includes(savedModel) ? savedModel : getDefaultModel(provider);
+  localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
+
+  // Key người dùng đã lưu hoặc key hệ thống (.env, chỉ giữ trong bộ nhớ)
+  const apiKey = getKeyManager(provider).getActiveKey() || '';
+  if (apiKey) initializeGeminiChat(apiKey, model, provider);
+
+  // Phiên làm việc đã lưu (chỉ đề nghị khôi phục khi đã qua bước nhập form)
+  let pendingSession: SessionData | null = null;
+  try {
+    const savedSession = localStorage.getItem(SESSION_SAVE_KEY);
+    if (savedSession) {
+      const sessionData: SessionData = JSON.parse(savedSession);
+      if (sessionData.state && sessionData.state.step > GenerationStep.INPUT_FORM) {
+        pendingSession = sessionData;
+      }
+    }
+  } catch (e) {
+    console.warn('Không thể đọc phiên đã lưu:', e);
+    localStorage.removeItem(SESSION_SAVE_KEY);
+  }
+
+  return { provider, model, apiKey, pendingSession };
+};
+
+const readSavedReferenceDocuments = (): string => {
+  try {
+    return sessionStorage.getItem(SESSION_REF_DOCS_KEY) || '';
+  } catch (e) {
+    console.warn('Không thể khôi phục tài liệu tham khảo:', e);
+    return '';
+  }
+};
+
 const App: React.FC = () => {
+  const [initialConfig] = useState(loadInitialAppConfig);
+
   // Lock Screen State
-  const [isUnlocked, setIsUnlocked] = useState(false);
-  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [isUnlocked, setIsUnlocked] = useState(hasValidAuthSession);
 
   // Session Restore State
-  const [showRestoreModal, setShowRestoreModal] = useState(false);
-  const [pendingSessionData, setPendingSessionData] = useState<SessionData | null>(null);
+  const [showRestoreModal, setShowRestoreModal] = useState(!!initialConfig.pendingSession);
+  const [pendingSessionData, setPendingSessionData] = useState<SessionData | null>(initialConfig.pendingSession);
   const [sessionSavedAt, setSessionSavedAt] = useState<string | null>(null);
+  const [sessionSaveError, setSessionSaveError] = useState<string | null>(null);
 
   // API Key & Fallback Notice State
-  const [apiKey, setApiKey] = useState('');
-  const [showApiModal, setShowApiModal] = useState(false);
-  const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
-  const [currentProvider, setCurrentProvider] = useState<AiProvider>('gemini');
+  const [apiKey, setApiKey] = useState(initialConfig.apiKey);
+  const [showApiModal, setShowApiModal] = useState(!initialConfig.apiKey);
+  const [selectedModel, setSelectedModel] = useState(initialConfig.model);
+  const [currentProvider, setCurrentProvider] = useState<AiProvider>(initialConfig.provider);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setOnFallbackNotice(setFallbackNotice);
-    return () => setOnFallbackNotice(null);
+    setOnActiveKeyChange(setApiKey);
+    return () => {
+      setOnFallbackNotice(null);
+      setOnActiveKeyChange(null);
+    };
   }, []);
 
-  // Check LocalStorage on Mount
-  useEffect(() => {
-    const authState = localStorage.getItem('skkn_app_unlocked');
-    if (authState === 'true') {
-      setIsUnlocked(true);
-    }
-
-    // Migrate & load provider từ localStorage
-    const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
-    let savedProvider: AiProvider = 'gemini';
-    if (rawProvider === 'vertex') {
-      localStorage.setItem('google_ai_provider', 'gemini');
-      savedProvider = 'gemini';
-    } else if (rawProvider === 'agent-platform') {
-      savedProvider = 'agent-platform';
-      localStorage.setItem('google_ai_provider', 'agent-platform');
-    } else {
-      savedProvider = 'gemini';
-      localStorage.setItem('google_ai_provider', 'gemini');
-    }
-    localStorage.removeItem('ai_provider');
-    setCurrentProvider(savedProvider);
-
-    // Xóa key lưu model cũ để nâng cấp lên gemini-3.8-flash
-    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-    localStorage.removeItem('selected_model');
-
-    // Load API key từ localStorage hoặc .env
-    const keyStorageKey = savedProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
-    const envVarName = savedProvider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS';
-    const savedKey = localStorage.getItem(keyStorageKey);
-    const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
-    const availableModels = savedProvider === 'agent-platform' ? AGENT_PLATFORM_MODELS : FALLBACK_MODELS;
-
-    if (savedKey && isValidGoogleAiApiKey(savedKey)) {
-      setApiKey(savedKey);
-    } else {
-      // Thử lấy key từ biến môi trường (.env)
-      const envKeys = (import.meta.env[envVarName] || '')
-        .split(',')
-        .map((k: string) => k.trim())
-        .filter((k: string) => isValidGoogleAiApiKey(k));
-      if (envKeys.length > 0) {
-        const firstEnvKey = envKeys[0];
-        setApiKey(firstEnvKey);
-        localStorage.setItem(keyStorageKey, firstEnvKey);
-        console.log('🔑 Tự động sử dụng API key từ biến môi trường');
-      } else {
-        // Không có key nào → hiển thị modal bắt buộc nhập
-        setShowApiModal(true);
-      }
-    }
-
-    if (savedModel && (availableModels as readonly string[]).includes(savedModel)) {
-      setSelectedModel(savedModel);
-    } else {
-      const defaultModel = availableModels[0];
-      setSelectedModel(defaultModel);
-      localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, defaultModel);
-    }
-
-    // Kiểm tra phiên làm việc đã lưu
-    try {
-      const savedSession = localStorage.getItem(SESSION_SAVE_KEY);
-      if (savedSession) {
-        const sessionData: SessionData = JSON.parse(savedSession);
-        // Chỉ hiện modal khôi phục nếu phiên có tiến trình (step > INPUT_FORM)
-        if (sessionData.state && sessionData.state.step > GenerationStep.INPUT_FORM) {
-          setPendingSessionData(sessionData);
-          setShowRestoreModal(true);
-        }
-      }
-    } catch (e) {
-      console.warn('Không thể đọc phiên đã lưu:', e);
-      localStorage.removeItem(SESSION_SAVE_KEY);
-    }
-
-    setCheckingAuth(false);
-  }, []);
-
-  const handleSaveApiKey = (key: string, model: string, provider: AiProvider = 'gemini') => {
-    const keyStorageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
-    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-    localStorage.removeItem('selected_model');
-    localStorage.removeItem('ai_provider');
-    localStorage.setItem(keyStorageKey, key);
-    localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
-    localStorage.setItem('google_ai_provider', provider);
-    localStorage.setItem('google_ai_provider_selection_source', 'manual');
-    setApiKey(key);
-    setSelectedModel(model);
-    setCurrentProvider(provider);
-    setShowApiModal(false);
-
-    // 🆕 Nếu đang có lỗi (ví dụ: hết quota), clear error và reinitialize chat với key mới
-    if (state.error) {
-      setState(prev => ({ ...prev, error: null }));
-      // Reinitialize chat session với key mới
-      initializeGeminiChat(key, model, provider);
-    }
-  };
-
-  const handleLogin = (username: string) => {
-    localStorage.setItem('skkn_app_unlocked', 'true');
-    localStorage.setItem('skkn_logged_user', username);
-    setIsUnlocked(true);
-  };
-
-  const [userInfo, setUserInfo] = useState<UserInfo>({
+  const [userInfo, setUserInfo] = useState<UserInfo>(() => ({
     topic: '',
     subject: '',
     level: '',
@@ -237,7 +287,8 @@ const App: React.FC = () => {
     timeframe: '',
     applyAI: '',
     focus: '',
-    referenceDocuments: '',
+    // Khôi phục tài liệu tham khảo của tab hiện tại (sessionStorage)
+    referenceDocuments: readSavedReferenceDocuments(),
     skknTemplate: '',
     specialRequirements: '',
     pageLimit: '',
@@ -246,25 +297,7 @@ const App: React.FC = () => {
     includeStatistics: false,
     requirementsConfirmed: false,
     customTemplate: undefined
-  });
-
-  // Flag ngăn vòng lặp khôi phục ref docs
-  const refDocsRestoredRef = useRef(false);
-
-  // Khôi phục referenceDocuments từ sessionStorage khi mount
-  useEffect(() => {
-    if (refDocsRestoredRef.current) return;
-    try {
-      const savedRefDocs = sessionStorage.getItem(SESSION_REF_DOCS_KEY);
-      if (savedRefDocs && !userInfo.referenceDocuments) {
-        refDocsRestoredRef.current = true;
-        setUserInfo(prev => ({ ...prev, referenceDocuments: savedRefDocs }));
-        console.log(`📄 Đã khôi phục tài liệu tham khảo từ session (${(savedRefDocs.length / 1024).toFixed(1)}KB)`);
-      }
-    } catch (e) {
-      console.warn('Không thể khôi phục tài liệu tham khảo:', e);
-    }
-  }, []);
+  }));
 
   // Lưu referenceDocuments vào sessionStorage khi thay đổi
   useEffect(() => {
@@ -279,28 +312,27 @@ const App: React.FC = () => {
     }
   }, [userInfo.referenceDocuments]);
 
-  const [state, setState] = useState<GenerationState>({
-    step: GenerationStep.INPUT_FORM,
-    messages: [],
-    fullDocument: '',
-    isStreaming: false,
-    error: null
+  const [state, setState] = useState<GenerationState>(INITIAL_STATE);
+  // Luôn đọc state mới nhất trong các hàm bất đồng bộ (tránh closure cũ)
+  const stateRef = useRef(state);
+  useLayoutEffect(() => {
+    stateRef.current = state;
   });
 
   const [outlineFeedback, setOutlineFeedback] = useState("");
+  const lastActionRef = useRef<RetryAction | null>(null);
 
   // Phụ lục riêng biệt
   const [appendixDocument, setAppendixDocument] = useState('');
   const [isAppendixLoading, setIsAppendixLoading] = useState(false);
+  const [showIntegrityDetails, setShowIntegrityDetails] = useState(false);
 
   // ═══════════════════════════════════════════════════════════
   // ABORT CONTROLLER: Cho phép hủy quá trình generation
   // ═══════════════════════════════════════════════════════════
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Tạo AbortController mới cho mỗi lần generation
   const createAbortController = useCallback(() => {
-    // Hủy controller cũ nếu còn
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -308,26 +340,23 @@ const App: React.FC = () => {
     return abortControllerRef.current;
   }, []);
 
-  // Hàm hủy generation
+  // Hàm hủy generation — phần xử lý lỗi của lần gọi đang chạy sẽ cập nhật state
   const cancelGeneration = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    setState(prev => ({ ...prev, isStreaming: false, error: '🛑 Đã hủy quá trình. Bạn có thể bấm "Viết tiếp" để tiếp tục.' }));
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
   }, []);
 
   // ═══════════════════════════════════════════════════════════
   // SESSION PERSISTENCE: Tự động lưu phiên vào localStorage
   // ═══════════════════════════════════════════════════════════
 
-  // Hàm lưu phiên
   const saveSession = useCallback(() => {
     // Chỉ lưu khi đã bắt đầu làm việc (không lưu khi đang ở form nhập)
     if (state.step <= GenerationStep.INPUT_FORM || state.isStreaming) return;
 
     try {
       const sessionData: SessionData = {
+        version: 2,
         userInfo: {
           ...userInfo,
           referenceDocuments: '', // Không lưu ref docs (quá lớn, đã có sessionStorage)
@@ -335,24 +364,25 @@ const App: React.FC = () => {
         } as any,
         state: {
           step: state.step,
-          messages: state.messages,
-          fullDocument: state.fullDocument,
+          outline: state.outline,
+          sections: state.sections,
+          legacyBody: state.legacyBody,
         },
         appendixDocument,
         outlineFeedback,
-        chatHistory: getChatHistory(),
         savedAt: new Date().toISOString(),
       };
 
       localStorage.setItem(SESSION_SAVE_KEY, JSON.stringify(sessionData));
       setSessionSavedAt(new Date().toLocaleTimeString('vi-VN'));
-      console.log('💾 Đã lưu phiên làm việc:', sessionData.state.step);
+      setSessionSaveError(null);
     } catch (e) {
       console.warn('Không thể lưu phiên (có thể do dữ liệu quá lớn):', e);
+      setSessionSaveError('Không lưu được phiên (bộ nhớ trình duyệt đầy). Hãy xuất file Word để không mất bài.');
     }
-  }, [state.step, state.messages, state.fullDocument, state.isStreaming, userInfo, appendixDocument, outlineFeedback]);
+  }, [state.step, state.outline, state.sections, state.legacyBody, state.isStreaming, userInfo, appendixDocument, outlineFeedback]);
 
-  // Tự động lưu khi state thay đổi (debounce 5 giây, loại bỏ saveSession khỏi deps để tránh loop)
+  // Tự động lưu khi nội dung thay đổi (debounce 5 giây)
   useEffect(() => {
     if (state.step <= GenerationStep.INPUT_FORM || state.isStreaming) return;
 
@@ -362,56 +392,33 @@ const App: React.FC = () => {
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.step, state.fullDocument, appendixDocument]);
+  }, [state.step, state.outline, state.sections, state.isStreaming, appendixDocument]);
 
-  // Hàm khôi phục phiên
   const restoreSession = useCallback((sessionData: SessionData) => {
     try {
-      // Khôi phục userInfo (trừ referenceDocuments)
-      const { hasReferenceDocuments, ...savedUserInfo } = sessionData.userInfo as any;
+      const savedUserInfo = { ...(sessionData.userInfo as any) };
+      delete savedUserInfo.hasReferenceDocuments;
       setUserInfo(prev => ({
         ...prev,
         ...savedUserInfo,
         referenceDocuments: prev.referenceDocuments || '', // Giữ ref docs từ sessionStorage
       }));
 
-      // Khôi phục GenerationState
+      const saved = sessionData.state;
+      const migrated = sessionData.version === 2
+        ? { outline: saved.outline || '', legacyBody: saved.legacyBody }
+        : migrateLegacyDocument(saved.fullDocument || '');
+
       setState({
-        step: sessionData.state.step,
-        messages: (sessionData.state.messages || []) as any,
-        fullDocument: sessionData.state.fullDocument || '',
-        isStreaming: false,
-        error: null,
+        ...INITIAL_STATE,
+        step: saved.step,
+        outline: migrated.outline,
+        legacyBody: migrated.legacyBody,
+        sections: sessionData.version === 2 ? (saved.sections || {}) : {},
       });
 
-      // Khôi phục phụ lục
-      if (sessionData.appendixDocument) {
-        setAppendixDocument(sessionData.appendixDocument);
-      }
-
-      // Khôi phục outline feedback
-      if (sessionData.outlineFeedback) {
-        setOutlineFeedback(sessionData.outlineFeedback);
-      }
-
-      // Khôi phục chat history cho Gemini
-      if (sessionData.chatHistory && sessionData.chatHistory.length > 0) {
-        setChatHistory(sessionData.chatHistory);
-      }
-
-      // Initialize Gemini chat với API key
-      const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
-      const restoredProvider: AiProvider = rawProvider === 'agent-platform' ? 'agent-platform' : 'gemini';
-      const restoreKeyStorage = restoredProvider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
-      const savedKey = localStorage.getItem(restoreKeyStorage);
-      const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
-      if (savedKey) {
-        initializeGeminiChat(savedKey, savedModel || undefined, restoredProvider);
-        // Khôi phục history SAU khi init (vì init reset history)
-        if (sessionData.chatHistory && sessionData.chatHistory.length > 0) {
-          setChatHistory(sessionData.chatHistory);
-        }
-      }
+      if (sessionData.appendixDocument) setAppendixDocument(sessionData.appendixDocument);
+      if (sessionData.outlineFeedback) setOutlineFeedback(sessionData.outlineFeedback);
 
       console.log('✅ Đã khôi phục phiên làm việc thành công!');
     } catch (e) {
@@ -420,55 +427,64 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Hàm xóa phiên đã lưu
   const clearSavedSession = useCallback(() => {
     localStorage.removeItem(SESSION_SAVE_KEY);
     setSessionSavedAt(null);
-    console.log('🗑 Đã xóa phiên làm việc đã lưu');
   }, []);
 
-  // Helper: Tính toán phân bổ trang cho từng phần sáng kiến (10-12 trang, NGHIÊM NGẶT)
-  const getPageAllocation = useCallback(() => {
-    // Mặc định 10 trang nếu không có pageLimit, tối đa 12
-    const pages = Math.min(12, Math.max(10, (userInfo.pageLimit && typeof userInfo.pageLimit === 'number') ? userInfo.pageLimit : 10));
-    const wordsPerPage = 350;
-    const charsPerPage = 2500;
+  // ═══════════════════════════════════════════════════════════
+  // API KEY
+  // ═══════════════════════════════════════════════════════════
 
-    // Phân bổ CỨNG theo dung lượng chuẩn SKKN:
-    // II: 2 trang | III.1: 4 trang | III.2: 2 trang | III.3: 1 trang | III.4: 1 trang = 10 trang
-    // Nếu pages > 10, phần dư thêm vào III.1 (trái tim sáng kiến)
-    const extraPages = Math.max(0, pages - 10);
-    const partII_pages = 2;
-    const partIII_1_pages = 4 + extraPages; // Phần quan trọng nhất được thêm trang
-    const partIII_2_pages = 2;
-    const partIII_3_pages = 1;
-    const partIII_4_pages = 1;
+  const handleSaveApiKey = (key: string, model: string, provider: AiProvider) => {
+    const manager = getKeyManager(provider);
+    const trimmedKey = key.trim();
+    if (trimmedKey) {
+      manager.useKey(trimmedKey);
+    }
+    const activeKey = trimmedKey || manager.getActiveKey() || '';
+    if (!activeKey) return;
 
-    return {
-      totalPages: pages,
-      wordsPerPage,
-      charsPerPage,
-      totalWords: pages * wordsPerPage,
-      totalChars: pages * charsPerPage,
-      partII: { pages: partII_pages, words: partII_pages * wordsPerPage, chars: partII_pages * charsPerPage },
-      partIII_1: { pages: partIII_1_pages, words: partIII_1_pages * wordsPerPage, chars: partIII_1_pages * charsPerPage },
-      partIII_2: { pages: partIII_2_pages, words: partIII_2_pages * wordsPerPage, chars: partIII_2_pages * charsPerPage },
-      partIII_3: { pages: partIII_3_pages, words: partIII_3_pages * wordsPerPage, chars: partIII_3_pages * charsPerPage },
-      partIII_4: { pages: partIII_4_pages, words: partIII_4_pages * wordsPerPage, chars: partIII_4_pages * charsPerPage },
-    };
-  }, [userInfo.pageLimit]);
+    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
+    localStorage.removeItem('selected_model');
+    localStorage.removeItem('ai_provider');
+    localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
+    localStorage.setItem('google_ai_provider', provider);
+    localStorage.setItem('google_ai_provider_selection_source', 'manual');
 
-  // Helper: Tạo prompt giới hạn số từ/trang cho MỘT phần cụ thể đang viết
-  const getSectionPagePrompt = useCallback((sectionName: string, sectionKey: 'partII' | 'partIII_1' | 'partIII_2' | 'partIII_3' | 'partIII_4') => {
+    setApiKey(activeKey);
+    setSelectedModel(model);
+    setCurrentProvider(provider);
+    setShowApiModal(false);
+    // Khởi tạo lại ngay để mọi tác vụ tiếp theo dùng đúng endpoint/key
+    initializeGeminiChat(activeKey, model, provider);
+
+    if (state.error && !state.isStreaming) {
+      setState(prev => ({ ...prev, error: null, failedStep: null }));
+    }
+  };
+
+  const handleLogin = (token: string) => {
+    saveAuthSession(token);
+    setIsUnlocked(true);
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // PROMPT HELPERS
+  // ═══════════════════════════════════════════════════════════
+
+  const getPageAllocation = useCallback(() => computePageAllocation(userInfo.pageLimit), [userInfo.pageLimit]);
+
+  // Prompt giới hạn số trang cho MỘT phần cụ thể đang viết
+  const getSectionPagePrompt = useCallback((sectionName: string, sectionKey: SectionKey) => {
     const alloc = getPageAllocation();
-
     const section = alloc[sectionKey];
     const maxChars = Math.ceil(section.chars * 1.1); // Chỉ cho phép vượt 10%
     return `
-🚨🚨🚨 GIỚI HẠN TRANG CHO PHẦN NÀY - TUYỆT ĐỐI KHÔNG VƯỢT QUÁ 🚨🚨🚨
-📌 ${sectionName}: ĐÚNG ${section.pages} TRANG (≈ ${section.words.toLocaleString()} từ ≈ ${section.chars.toLocaleString()} ký tự)
-🚫 TRẦN TUYỆT ĐỐI: KHÔNG QUÁ ${maxChars.toLocaleString()} ký tự. DỪNG NGAY khi gần đạt.
-⚠️ Sáng kiến tổng cộng chỉ ${alloc.totalPages} trang. Mỗi từ phải có giá trị.
+🚨 GIỚI HẠN TRANG CHO PHẦN NÀY - KHÔNG VƯỢT QUÁ 🚨
+📌 ${sectionName}: KHOẢNG ${formatPages(section.pages)} TRANG (≈ ${section.words.toLocaleString('vi-VN')} từ ≈ ${section.chars.toLocaleString('vi-VN')} ký tự)
+🚫 TRẦN: KHÔNG QUÁ ${maxChars.toLocaleString('vi-VN')} ký tự. DỪNG khi gần đạt.
+⚠️ Phần II–III.4 tổng cộng ${formatPages(alloc.totalPages)} trang (Phần I lấy từ form). Mỗi từ phải có giá trị.
 
 📝 QUY TẮC VIẾT GỌN:
 - KHÔNG mở đầu lan man, đi thẳng vào vấn đề
@@ -479,28 +495,21 @@ const App: React.FC = () => {
 `;
   }, [getPageAllocation]);
 
-  // Helper function để tạo prompt nhắc lại các yêu cầu đặc biệt
+  // Prompt nhắc lại các yêu cầu đặc biệt người dùng đã xác nhận
   const getPageLimitPrompt = useCallback(() => {
     if (!userInfo.requirementsConfirmed) return '';
 
     const requirements: string[] = [];
-
     const alloc = getPageAllocation();
     requirements.push(`
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🚨🚨🚨 GIỚI HẠN SỐ TRANG - NGHIÊM NGẶT TUYỆT ĐỐI 🚨🚨🚨
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📌 TỔNG SỐ TRANG PHẦN II–III.4: ${formatPages(alloc.totalPages)} TRANG
 
-📌 TỔNG SỐ TRANG: ${alloc.totalPages} TRANG (KHÔNG HƠN, KHÔNG KÉM)
-
-📊 PHÂN BỔ CỨNG:
-│ Phần II (Giải pháp đã biết)     │ ${alloc.partII.pages} trang (≤${alloc.partII.chars.toLocaleString()} ký tự) │
-│ Phần III.1 (Nội dung giải pháp) │ ${alloc.partIII_1.pages} trang (≤${alloc.partIII_1.chars.toLocaleString()} ký tự) │
-│ Phần III.2 (Tính mới, sáng tạo) │ ${alloc.partIII_2.pages} trang (≤${alloc.partIII_2.chars.toLocaleString()} ký tự) │
-│ Phần III.3 (Phạm vi ảnh hưởng)  │ ${alloc.partIII_3.pages} trang (≤${alloc.partIII_3.chars.toLocaleString()} ký tự) │
-│ Phần III.4 (Hiệu quả, lợi ích)  │ ${alloc.partIII_4.pages} trang (≤${alloc.partIII_4.chars.toLocaleString()} ký tự) │
-
-🚫 CẢNH BÁO: VIẾT VƯỢT QUÁ SỐ TRANG = THẤT BẠI!
+📊 PHÂN BỔ:
+- Phần II (Giải pháp đã biết): ${formatPages(alloc.partII.pages)} trang (≤${alloc.partII.chars.toLocaleString('vi-VN')} ký tự)
+- Phần III.1 (Nội dung giải pháp): ${formatPages(alloc.partIII_1.pages)} trang (≤${alloc.partIII_1.chars.toLocaleString('vi-VN')} ký tự)
+- Phần III.2 (Tính mới, sáng tạo): ${formatPages(alloc.partIII_2.pages)} trang (≤${alloc.partIII_2.chars.toLocaleString('vi-VN')} ký tự)
+- Phần III.3 (Phạm vi ảnh hưởng): ${formatPages(alloc.partIII_3.pages)} trang (≤${alloc.partIII_3.chars.toLocaleString('vi-VN')} ký tự)
+- Phần III.4 (Hiệu quả, lợi ích): ${formatPages(alloc.partIII_4.pages)} trang (≤${alloc.partIII_4.chars.toLocaleString('vi-VN')} ký tự)
 
 📝 NGUYÊN TẮC VIẾT GỌN - KHÔNG LAN MAN:
 1. ĐI THẲNG VÀO VẤN ĐỀ, không mở đầu dài dòng
@@ -520,7 +529,8 @@ const App: React.FC = () => {
     if (userInfo.includeStatistics) {
       requirements.push(`
 📈 YÊU CẦU BỔ SUNG BẢNG BIỂU, SỐ LIỆU THỐNG KÊ:
-- Sử dụng số liệu lẻ tự nhiên, bảng số liệu Markdown chuẩn`);
+- Trình bày bằng bảng Markdown chuẩn
+- Số liệu CHỈ lấy từ dữ liệu người dùng cung cấp; ô chưa có dữ liệu ghi [...] để giáo viên điền`);
     }
 
     if (userInfo.solutionCount > 0) {
@@ -537,8 +547,6 @@ const App: React.FC = () => {
 ${userInfo.specialRequirements}`);
     }
 
-    if (requirements.length === 0) return '';
-
     return `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ⚠️ CÁC YÊU CẦU ĐẶC BIỆT (BẮT BUỘC TUÂN THỦ):
@@ -546,9 +554,9 @@ ${userInfo.specialRequirements}`);
 ${requirements.join('\n')}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `;
-  }, [userInfo.requirementsConfirmed, userInfo.pageLimit, userInfo.solutionCount, userInfo.includePracticalExamples, userInfo.includeStatistics, userInfo.specialRequirements, getPageAllocation]);
+  }, [userInfo.requirementsConfirmed, userInfo.solutionCount, userInfo.includePracticalExamples, userInfo.includeStatistics, userInfo.specialRequirements, getPageAllocation]);
 
-  // Helper function để tạo prompt cấu trúc từ mẫu SKKN đã trích xuất
+  // Prompt cấu trúc từ mẫu SKKN đã trích xuất
   const getCustomTemplatePrompt = useCallback(() => {
     if (!userInfo.customTemplate) return null;
 
@@ -557,14 +565,14 @@ ${requirements.join('\n')}
       if (!template.sections || template.sections.length === 0) return null;
 
       const structureText = template.sections.map(s => {
-        const indent = '  '.repeat(s.level - 1);
+        const indent = '  '.repeat(Math.max(0, s.level - 1));
         const prefix = s.level === 1 ? '📌' : s.level === 2 ? '•' : '○';
         return `${indent}${prefix} ${s.id}. ${s.title}`;
       }).join('\n');
 
       return `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🚨🚨🚨 CẤU TRÚC MẪU SÁNG KIẾN TỪ ${template.name || 'Sở/Phòng GD'} (BẮT BUỘC TUYỆT ĐỐI) 🚨🚨🚨
+🚨 CẤU TRÚC MẪU SÁNG KIẾN TỪ ${template.name || 'Sở/Phòng GD'} (BẮT BUỘC TUYỆT ĐỐI) 🚨
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ⚠️ CẢNH BÁO: Đây là CẤU TRÚC DUY NHẤT được phép sử dụng.
 ✅ BẮT BUỘC TẠO DÀN Ý VÀ NỘI DUNG THEO ĐÚNG CẤU TRÚC NÀY:
@@ -579,72 +587,13 @@ ${structureText}
     }
   }, [userInfo.customTemplate]);
 
-  // Handle Input Changes
-  const handleUserChange = (field: keyof UserInfo, value: string) => {
-    setUserInfo(prev => {
-      const updated = { ...prev, [field]: value };
-      // Reset grade khi đổi cấp học giữa bậc phổ thông và bậc cao
-      if (field === 'level') {
-        const wasHigherEd = HIGHER_ED_LEVELS.includes(prev.level);
-        const isHigherEd = HIGHER_ED_LEVELS.includes(value as string);
-        if (wasHigherEd !== isHigherEd) {
-          updated.grade = '';
-        }
-      }
-      return updated;
-    });
-  };
+  const isHigherEd = HIGHER_ED_LEVELS.includes(userInfo.level);
 
-  // Handle Manual Document Edit
-  const handleDocumentUpdate = (newContent: string) => {
-    setState(prev => ({ ...prev, fullDocument: newContent }));
-  };
-
-  // Handle Manual Outline Submission (Skip Generation)
-  const handleManualOutlineSubmit = (content: string) => {
-    if (!apiKey) {
-      setShowApiModal(true);
-      return;
-    }
-
-    initializeGeminiChat(apiKey, selectedModel, currentProvider);
-
-    setState(prev => ({
-      ...prev,
-      fullDocument: content,
-      step: GenerationStep.OUTLINE,
-      isStreaming: false,
-      error: null
-    }));
-  };
-
-  // Start the Generation Process
-  const startGeneration = async () => {
-    if (!apiKey) {
-      setShowApiModal(true);
-      return;
-    }
-
-    try {
-      setState(prev => ({ ...prev, step: GenerationStep.OUTLINE, isStreaming: true, error: null }));
-
-      const controller = createAbortController();
-      initializeGeminiChat(apiKey, selectedModel, currentProvider);
-
-      const isHigherEd = HIGHER_ED_LEVELS.includes(userInfo.level);
-
-      const initMessage = `
-Bạn là chuyên gia giáo dục cấp quốc gia, có 20+ năm kinh nghiệm viết, thẩm định và chấm điểm Sáng kiến tại Việt Nam.
-${isHigherEd ? `
-⚠️ LƯU Ý QUAN TRỌNG: Đây là sáng kiến dành cho BẬC ${userInfo.level.toUpperCase()} - KHÔNG PHẢI PHỔ THÔNG.
-` : ''}
-NHIỆM VỤ CỦA BẠN:
-Lập DÀN Ý CHI TIẾT cho một BẢN MÔ TẢ SÁNG KIẾN (8-12 trang) dựa trên thông tin tôi cung cấp.
-
+  // Thông tin đề tài do người dùng cung cấp — đi kèm MỌI prompt
+  const buildProjectInfo = () => `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-THÔNG TIN ĐỀ TÀI:
+THÔNG TIN ĐỀ TÀI (DO NGƯỜI DÙNG CUNG CẤP):
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
 • Tên sáng kiến: ${userInfo.topic}
 • Lĩnh vực áp dụng: ${userInfo.fieldOfApplication || userInfo.subject}
 • Tác giả: ${userInfo.authorName || '(chưa cung cấp)'}
@@ -654,36 +603,73 @@ THÔNG TIN ĐỀ TÀI:
 • Môn học: ${userInfo.subject}
 • Cấp học: ${userInfo.level}
 • Khối lớp: ${userInfo.grade}
+• Trường: ${userInfo.school}
+• Địa phương: ${userInfo.location}
+• Sách giáo khoa: ${userInfo.textbook || '(chưa cung cấp)'}
 • Điều kiện CSVC: ${userInfo.facilities}
 • Đối tượng nghiên cứu: ${userInfo.researchSubjects || 'Học sinh tại đơn vị'}
 • Thời gian thực hiện: ${userInfo.timeframe || 'Năm học hiện tại'}
 • Đặc thù/Công nghệ/AI: ${userInfo.applyAI ? userInfo.applyAI : ''} ${userInfo.focus ? `- ${userInfo.focus}` : ''}
+${isHigherEd ? `\n⚠️ LƯU Ý: Đây là sáng kiến dành cho BẬC ${userInfo.level.toUpperCase()} - KHÔNG PHẢI PHỔ THÔNG.\n${HIGHER_ED_SYSTEM_INSTRUCTION}` : ''}`;
 
-${userInfo.referenceDocuments ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-TÀI LIỆU THAM KHẢO:
+  const buildReferenceBlock = (maxChars: number) => userInfo.referenceDocuments ? `
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-${truncateForPrompt(userInfo.referenceDocuments)}
+TÀI LIỆU THAM KHẢO (nguồn số liệu/trích dẫn hợp lệ):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${truncateForPrompt(userInfo.referenceDocuments, maxChars)}
 [HẾT TÀI LIỆU THAM KHẢO]
-` : ''}
+` : '';
 
-${userInfo.customTemplate ? getCustomTemplatePrompt() : (userInfo.skknTemplate ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  const buildTemplateBlock = () => userInfo.customTemplate ? (getCustomTemplatePrompt() || '') : (userInfo.skknTemplate ? `
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 🚨 MẪU YÊU CẦU SÁNG KIẾN (BẮT BUỘC):
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-${userInfo.skknTemplate}
+${truncateForPrompt(userInfo.skknTemplate, 30000)}
 [HẾT MẪU]
-` : '')}
+` : '');
 
+  // Ngữ cảnh chung cho mỗi phần: đề tài + dàn ý đã chốt + khung các phần đã viết + tài liệu tham khảo
+  const buildSectionContext = (current: GenerationState, step: GenerationStep) => {
+    const written = summarizeWrittenSections(current, step);
+    return `${buildProjectInfo()}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+DÀN Ý CHÍNH THỨC ĐÃ CHỐT (DÙNG CHÍNH XÁC):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${current.outline || '(Không có dàn ý — bám theo cấu trúc Bản mô tả sáng kiến chuẩn)'}
+[HẾT DÀN Ý]
+${written ? `
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+TIÊU ĐỀ VÀ BẢNG CỦA CÁC PHẦN ĐÃ VIẾT (giữ mạch, thống nhất số liệu, KHÔNG viết lại):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${written}
+` : ''}
+${buildTemplateBlock()}
+${buildReferenceBlock(MAX_REF_DOCS_FOR_SECTION)}
+${DATA_INTEGRITY_RULE}
+Phần I (Thông tin chung) đã được ứng dụng tự động điền — KHÔNG viết lại Phần I.
+CHỈ viết đúng phần được giao dưới đây, bắt đầu bằng tiêu đề "## ..." của phần đó.
+`;
+  };
+
+  const buildOutlinePrompt = () => {
+    const alloc = getPageAllocation();
+    return `
+Bạn là chuyên gia giáo dục cấp quốc gia, có 20+ năm kinh nghiệm viết, thẩm định và chấm điểm Sáng kiến tại Việt Nam.
+
+NHIỆM VỤ CỦA BẠN:
+Lập DÀN Ý CHI TIẾT cho một BẢN MÔ TẢ SÁNG KIẾN (Phần II–III.4 khoảng ${formatPages(alloc.totalPages)} trang) dựa trên thông tin tôi cung cấp.
+${buildProjectInfo()}
+${buildReferenceBlock(MAX_REF_DOCS_FOR_OUTLINE)}
+${buildTemplateBlock()}
 ${userInfo.specialRequirements ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 📝 YÊU CẦU ĐẶC BIỆT:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ${userInfo.specialRequirements}
 [HẾT YÊU CẦU ĐẶC BIỆT]
 ` : ''}
-
-${isHigherEd ? HIGHER_ED_SYSTEM_INSTRUCTION : ''}
-
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-CẤU TRÚC BẢN MÔ TẢ SÁNG KIẾN (8-12 TRANG):
+CẤU TRÚC BẢN MÔ TẢ SÁNG KIẾN:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 I. THÔNG TIN CHUNG VỀ SÁNG KIẾN
@@ -693,29 +679,29 @@ I. THÔNG TIN CHUNG VỀ SÁNG KIẾN
    4. Đồng tác giả (nếu có)
    5. Đơn vị áp dụng sáng kiến
 
-II. MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (1,5-2,5 trang)
-   → Thực trạng giải pháp đã biết tại Việt Nam, Hải Phòng và tại đơn vị
+II. MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (khoảng ${formatPages(alloc.partII.pages)} trang)
+   → Thực trạng giải pháp đã biết tại Việt Nam, ${userInfo.location || 'địa phương'} và tại đơn vị
    → Ưu điểm của giải pháp đã biết
    → Tồn tại, bất cập, nhược điểm
    → Từ đó đưa ra giải pháp đề nghị công nhận sáng kiến
 
 III. NỘI DUNG GIẢI PHÁP ĐỀ NGHỊ CÔNG NHẬN SÁNG KIẾN
 
-   III.1. Nội dung giải pháp (3-5 trang)
+   III.1. Nội dung giải pháp (khoảng ${formatPages(alloc.partIII_1.pages)} trang)
    → Nêu các bước, các nội dung thực hiện giải pháp
    → Chi tiết cách làm, quy trình
 
-   III.2. Tính mới, tính sáng tạo (1,5-2 trang)
+   III.2. Tính mới, tính sáng tạo (khoảng ${formatPages(alloc.partIII_2.pages)} trang)
    → Các nội dung cải tiến, sáng tạo
    → Tính ưu việt so với giải pháp đã biết
 
-   III.3. Phạm vi ảnh hưởng, khả năng áp dụng (1-1,5 trang)
+   III.3. Phạm vi ảnh hưởng, khả năng áp dụng (khoảng ${formatPages(alloc.partIII_3.pages)} trang)
    → Khả năng áp dụng cho đối tượng, cơ quan khác
    → Phạm vi ảnh hưởng rộng
 
-   III.4. Hiệu quả, lợi ích thu được
+   III.4. Hiệu quả, lợi ích thu được (khoảng ${formatPages(alloc.partIII_4.pages)} trang)
    → So sánh trước và sau áp dụng sáng kiến
-   → Minh chứng cụ thể
+   → Minh chứng cụ thể (giáo viên bổ sung số liệu thật)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 YÊU CẦU DÀN Ý (NGẮN GỌN - CHỈ ĐẦU MỤC):
@@ -724,7 +710,32 @@ YÊU CẦU DÀN Ý (NGẮN GỌN - CHỈ ĐẦU MỤC):
 ✓ KHÔNG viết đoạn văn dài trong dàn ý
 ✓ Phù hợp với đặc thù môn ${userInfo.subject} và cấp ${userInfo.level}
 ${userInfo.solutionCount > 0 ? `✓ PHẦN III.1 PHẢI CÓ ĐÚNG ${userInfo.solutionCount} GIẢI PHÁP (người dùng đã chọn ${userInfo.solutionCount} giải pháp)` : '✓ Phần III.1 nên có 2-3 giải pháp (AI tự quyết định phù hợp)'}
+✓ Ở mục cần minh chứng, ghi rõ loại số liệu giáo viên cần chuẩn bị (không tự đặt số liệu)
+${DATA_INTEGRITY_RULE}
+${getPageLimitPrompt()}
 
+Kết thúc phần dàn ý, viết thêm dòng:
+✅ Đồng ý dàn ý này?
+✏️ Bạn có thể chỉnh sửa trực tiếp bằng nút "Chỉnh sửa" phía trên.
+`;
+  };
+
+  const buildRegenerateOutlinePrompt = (currentOutline: string, feedback: string) => `
+Dưới đây là dàn ý Bản mô tả sáng kiến hiện tại và yêu cầu chỉnh sửa của người dùng.
+${buildProjectInfo()}
+${buildTemplateBlock()}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+DÀN Ý HIỆN TẠI:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${currentOutline}
+[HẾT DÀN Ý]
+
+YÊU CẦU CHỈNH SỬA CỦA NGƯỜI DÙNG:
+"${feedback}"
+
+Hãy viết lại TOÀN BỘ Dàn ý chi tiết mới đã được cập nhật theo yêu cầu trên.
+Vẫn đảm bảo cấu trúc chuẩn Bản mô tả sáng kiến (I, II, III.1-III.4).
+${DATA_INTEGRITY_RULE}
 ${getPageLimitPrompt()}
 
 Kết thúc phần dàn ý, viết thêm dòng:
@@ -732,157 +743,25 @@ Kết thúc phần dàn ý, viết thêm dòng:
 ✏️ Bạn có thể chỉnh sửa trực tiếp bằng nút "Chỉnh sửa" phía trên.
 `;
 
-      let generatedText = "";
-      let pendingChunks_sg = '';
-      let lastFlush_sg = Date.now();
-      const FLUSH_SG = 150;
-      await sendMessageStream(initMessage, (chunk) => {
-        generatedText += chunk;
-        pendingChunks_sg += chunk;
-        const now = Date.now();
-        if (now - lastFlush_sg >= FLUSH_SG) {
-          lastFlush_sg = now;
-          const text = generatedText; // capture current full text
-          pendingChunks_sg = '';
-          setState(prev => ({ ...prev, fullDocument: text }));
-        }
-      }, { signal: controller.signal });
-      // Flush cuối
-      setState(prev => ({ ...prev, fullDocument: generatedText }));
+  const buildSectionPrompt = (step: WrittenSectionStep, current: GenerationState): string => {
+    const alloc = getPageAllocation();
+    const context = buildSectionContext(current, step);
+    const subjects = userInfo.researchSubjects || 'học sinh';
 
-      setFallbackNotice(null);
-      setState(prev => ({ ...prev, isStreaming: false }));
-
-    } catch (error: any) {
-      setFallbackNotice(null);
-      const errorType = parseApiError(error);
-      if (currentProvider === 'gemini' && (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT')) {
-        const rotation = apiKeyManager.markKeyError(apiKey, errorType);
-        if (rotation.success && rotation.newKey) {
-          console.log(`🔄 Tự động xoay key: ${rotation.message}`);
-          setApiKey(rotation.newKey);
-          localStorage.setItem('gemini_api_key', rotation.newKey);
-          initializeGeminiChat(rotation.newKey, selectedModel, currentProvider);
-          setState(prev => ({ ...prev, isStreaming: false, error: null }));
-          setTimeout(() => startGeneration(), 500);
-          return;
-        }
-      }
-      setState(prev => ({ ...prev, isStreaming: false, error: error.message || "Failed to generate." }));
-    }
-  };
-
-  // Regenerate Outline based on feedback
-  const regenerateOutline = async () => {
-    if (!outlineFeedback.trim()) return;
-
-    try {
-      const controller = createAbortController();
-      setState(prev => ({ ...prev, isStreaming: true, error: null, fullDocument: '' }));
-
-      const feedbackMessage = `
-      Dựa trên dàn ý đã lập, người dùng có yêu cầu chỉnh sửa sau:
-"${outlineFeedback}"
-      
-      Hãy viết lại TOÀN BỘ Dàn ý chi tiết mới đã được cập nhật theo yêu cầu trên. 
-      Vẫn đảm bảo cấu trúc chuẩn Bản mô tả sáng kiến (I, II, III.1-III.4).
-      
-      Kết thúc phần dàn ý, viết thêm dòng:
-      ✅ Đồng ý dàn ý này?
-      ✏️ Bạn có thể chỉnh sửa trực tiếp bằng nút "Chỉnh sửa" phía trên.
-`;
-
-      let generatedText = "";
-      let pendingChunks_ro = '';
-      let lastFlush_ro = Date.now();
-      const FLUSH_RO = 150;
-      await sendMessageStream(feedbackMessage, (chunk) => {
-        generatedText += chunk;
-        pendingChunks_ro += chunk;
-        const now = Date.now();
-        if (now - lastFlush_ro >= FLUSH_RO) {
-          lastFlush_ro = now;
-          const text = generatedText;
-          pendingChunks_ro = '';
-          setState(prev => ({ ...prev, fullDocument: text }));
-        }
-      }, { signal: controller.signal });
-      // Flush cuối
-      setState(prev => ({ ...prev, fullDocument: generatedText }));
-
-      setState(prev => ({ ...prev, isStreaming: false }));
-      setOutlineFeedback("");
-
-    } catch (error: any) {
-      setState(prev => ({ ...prev, isStreaming: false, error: error.message }));
-    }
-  };
-
-  // Generate Next Section
-  const generateNextSection = async () => {
-    let currentStepPrompt = "";
-    let nextStepEnum = GenerationStep.PART_I;
-    let shouldAppend = true;
-
-    if (state.step === GenerationStep.OUTLINE) {
-      // Từ Dàn ý → Phần I (Thông tin chung) - tự fill từ form
-      const partIContent = `
-
----
-
-## I. THÔNG TIN CHUNG VỀ SÁNG KIẾN
-
-**1. Tên sáng kiến:** ${userInfo.topic}
-
-**2. Lĩnh vực áp dụng sáng kiến:** ${userInfo.fieldOfApplication || userInfo.subject}
-
-**3. Tác giả:**
-- Họ và tên: ${userInfo.authorName || '...........................'}
-- Ngày tháng/năm sinh: ${userInfo.authorDob || '...........................'}
-- Chức vụ, đơn vị công tác: ${userInfo.authorPosition || '...........................'}
-- Điện thoại: ${userInfo.authorPhone || '...........................'}
-
-${userInfo.coAuthorName ? `**4. Đồng tác giả:**
-- Họ và tên: ${userInfo.coAuthorName}
-- Ngày tháng/năm sinh: ${userInfo.coAuthorDob || '...........................'}
-- Chức vụ, đơn vị công tác: ${userInfo.coAuthorPosition || '...........................'}
-- Điện thoại: ${userInfo.coAuthorPhone || '...........................'}
-` : '**4. Đồng tác giả:** Không có'}
-
-**5. Đơn vị áp dụng sáng kiến:**
-- Tên đơn vị: ${userInfo.applicationUnit || userInfo.school}
-- Địa chỉ: ${userInfo.applicationAddress || userInfo.location}
-- Điện thoại: ${userInfo.applicationPhone || '...........................'}
-`;
-
-      // Tự fill Phần I và gửi prompt cho Phần II
-      setState(prev => ({
-        ...prev,
-        fullDocument: prev.fullDocument + partIContent,
-      }));
-
-      currentStepPrompt = `
-Đây là bản DÀN Ý CHÍNH THỨC mà tôi đã chốt. Hãy DÙNG CHÍNH XÁC NỘI DUNG NÀY:
-
---- BẮT ĐẦU DÀN Ý CHÍNH THỨC ---
-${state.fullDocument}
---- KẾT THÚC DÀN Ý CHÍNH THỨC ---
-
-Phần I (Thông tin chung) đã được tự động điền.
-
-NHIỆM VỤ TIẾP THEO:
-Hãy viết chi tiết PHẦN II: MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (1,5-2,5 trang).
+    switch (step) {
+      case GenerationStep.PART_II:
+        return `${context}
+NHIỆM VỤ: Viết chi tiết PHẦN II: MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (khoảng ${formatPages(alloc.partII.pages)} trang).
 
 ━━━━ CẤU TRÚC HÌNH PHỄU (VĨ MÔ → VI MÔ) ━━━━
 
 📌 1. THỰC TRẠNG CHUNG (Việt Nam & ${userInfo.location}):
-- Nêu khái quát các văn bản chỉ đạo, xu hướng giáo dục/quản lý hiện nay liên quan đến đề tài
-- VD: "Tại Việt Nam, việc... đang là ưu tiên hàng đầu... Tại ${userInfo.location}, Sở GD&ĐT đã có những chỉ đạo sát sao về..."
+- Nêu khái quát các văn bản chỉ đạo, xu hướng giáo dục/quản lý hiện nay liên quan đến đề tài (chỉ nêu văn bản có thật, đúng số hiệu)
 
 📌 2. THỰC TRẠNG TẠI ĐƠN VỊ ${userInfo.applicationUnit || userInfo.school}:
 - Mô tả chi tiết CÁCH LÀM CŨ mà đơn vị đang áp dụng
-- Số liệu minh chứng: kết quả khảo sát, bảng điểm, bảng kiểm trước khi có sáng kiến (số lẻ tự nhiên)
-- Dùng bảng Markdown chuẩn để trình bày số liệu
+- Minh chứng thực trạng: CHỈ dùng số liệu người dùng cung cấp; nếu chưa có, lập bảng khảo sát với các ô [...] và ghi [cần điền kết quả khảo sát thực tế]
+- Dùng bảng Markdown chuẩn để trình bày
 
 📌 3. PHÂN TÍCH ƯU ĐIỂM giải pháp cũ:
 - Thừa nhận mặt tích cực (dễ thực hiện, đã đi vào nề nếp, chi phí thấp...)
@@ -890,87 +769,40 @@ Hãy viết chi tiết PHẦN II: MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (1,5-2,5 tra
 📌 4. PHÂN TÍCH NHƯỢC ĐIỂM, BẤT CẬP (TRỌNG TÂM - viết KỸ NHẤT):
 - Tính lạc hậu: Giải pháp cũ không còn phù hợp với chương trình mới/yêu cầu thực tế
 - Tính hiệu quả thấp: Tốn thời gian, công sức nhưng kết quả không cao
-- Sự nhàm chán: Cách làm cũ gây ra sự thụ động cho ${userInfo.researchSubjects || 'học sinh'}
+- Sự nhàm chán: Cách làm cũ gây ra sự thụ động cho ${subjects}
 
 📌 5. CHỐT VẤN ĐỀ:
-- Từ những bất cập trên → khẳng định việc đưa ra "${userInfo.topic}" là CẤP THIẾT để khắc phục triệt để các tồn tại
-
-⚠️ NHẮC LẠI: Đây là sáng kiến cấp ${userInfo.level}, khối ${userInfo.grade}, môn ${userInfo.subject}.
-Trường: ${userInfo.school}, Địa phương: ${userInfo.location}
+- Từ những bất cập trên → khẳng định việc đưa ra "${userInfo.topic}" là CẤP THIẾT để khắc phục các tồn tại
 
 ${getPageLimitPrompt()}
 ${getSectionPagePrompt('Phần II (Mô tả giải pháp đã biết)', 'partII')}
 `;
-      nextStepEnum = GenerationStep.PART_II;
-    } else {
-      const nextStepMap: Record<number, { prompt: string, nextStep: GenerationStep, skipAppend?: boolean }> = {
-        [GenerationStep.PART_I]: {
-          // Trường hợp step PART_I (nếu navigate lại)
-          prompt: `
-Viết chi tiết PHẦN II: MÔ TẢ GIẢI PHÁP ĐÃ BIẾT (1,5-2,5 trang).
 
-━━━━ CẤU TRÚC HÌNH PHỄU (VĨ MÔ → VI MÔ) ━━━━
-
-📌 1. THỰC TRẠNG CHUNG (Việt Nam & ${userInfo.location}):
-- Nêu khái quát các văn bản chỉ đạo, xu hướng giáo dục/quản lý hiện nay liên quan đến đề tài
-- VD: "Tại Việt Nam, việc... đang là ưu tiên hàng đầu... Tại ${userInfo.location}, Sở GD&ĐT đã có những chỉ đạo sát sao về..."
-
-📌 2. THỰC TRẠNG TẠI ĐƠN VỊ ${userInfo.applicationUnit || userInfo.school}:
-- Mô tả chi tiết CÁCH LÀM CŨ mà đơn vị đang áp dụng
-- Số liệu minh chứng: kết quả khảo sát, bảng điểm, bảng kiểm trước khi có sáng kiến (dùng số lẻ tự nhiên)
-- Dùng bảng Markdown chuẩn để trình bày số liệu
-
-📌 3. PHÂN TÍCH ƯU ĐIỂM giải pháp cũ:
-- Thừa nhận mặt tích cực (dễ thực hiện, đã đi vào nề nếp, chi phí thấp...)
-
-📌 4. PHÂN TÍCH NHƯỢC ĐIỂM, BẤT CẬP (TRỌNG TÂM - viết KỸ NHẤT):
-- Tính lạc hậu: Giải pháp cũ không còn phù hợp với chương trình mới/yêu cầu thực tế
-- Tính hiệu quả thấp: Tốn thời gian, công sức nhưng kết quả không cao
-- Sự nhàm chán: Cách làm cũ gây ra sự thụ động cho ${userInfo.researchSubjects || 'học sinh'}
-
-📌 5. CHỐT VẤN ĐỀ:
-- Từ những bất cập trên → khẳng định việc đưa ra "${userInfo.topic}" là CẤP THIẾT để khắc phục triệt để các tồn tại
-
-⚠️ BÁM SÁT: Cấp ${userInfo.level}, Khối ${userInfo.grade}, Môn ${userInfo.subject}
-Trường: ${userInfo.school}, Địa phương: ${userInfo.location}
-
-${getPageLimitPrompt()}
-${getSectionPagePrompt('Phần II', 'partII')}
-`,
-          nextStep: GenerationStep.PART_II
-        },
-        [GenerationStep.PART_II]: {
-          prompt: `
+      case GenerationStep.PART_III_1:
+        return `${context}
 ${SECTION_III_1_PROMPT}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🚀 THỰC THI: PHẦN III.1 - NỘI DUNG GIẢI PHÁP (3-5 trang)
+🚀 THỰC THI: PHẦN III.1 - NỘI DUNG GIẢI PHÁP (khoảng ${formatPages(alloc.partIII_1.pages)} trang)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Đề tài: "${userInfo.topic}"
-Môn: ${userInfo.subject} - Cấp: ${userInfo.level} - Lớp: ${userInfo.grade}
-Trường: ${userInfo.school}
-CSVC: ${userInfo.facilities}
-Công nghệ/AI: ${userInfo.applyAI}
 
 ━━━━ ĐI THẲNG VÀO QUY TRÌNH THỰC HIỆN TỪNG GIẢI PHÁP ━━━━
 ⚠️ KHÔNG VIẾT: Mục tiêu giải pháp, Cơ sở khoa học, Điều kiện thực hiện, Lưu ý chung
 ⚠️ CHỈ VIẾT: Cách thực hiện cụ thể từng bước — NỔI BẬT, CHI TIẾT, THỰC TẾ
 
 📌 QUY TẮC QUAN TRỌNG VỀ SỐ GIẢI PHÁP:
-${userInfo.solutionCount > 0 ? `🚨🚨🚨 NGƯỜI DÙNG ĐÃ CHỌN CHÍNH XÁC ${userInfo.solutionCount} GIẢI PHÁP 🚨🚨🚨
+${userInfo.solutionCount > 0 ? `🚨 NGƯỜI DÙNG ĐÃ CHỌN CHÍNH XÁC ${userInfo.solutionCount} GIẢI PHÁP 🚨
 - BẮT BUỘC viết ĐÚNG ${userInfo.solutionCount} giải pháp, KHÔNG ĐƯỢC viết nhiều hơn hoặc ít hơn!
-- Phân bổ nội dung đều cho ${userInfo.solutionCount} giải pháp để ĐẢM BẢO tổng phần này đạt 3-5 trang` : `- TỐI ĐA 3 GIẢI PHÁP (có thể 2 nếu mỗi giải pháp cần viết sâu)
-- Linh hoạt số giải pháp để ĐẢM BẢO tổng phần này đạt 3-5 trang
+- Phân bổ nội dung đều cho ${userInfo.solutionCount} giải pháp trong giới hạn trang của phần này` : `- TỐI ĐA 3 GIẢI PHÁP (có thể 2 nếu mỗi giải pháp cần viết sâu)
 - Nếu đề tài đơn giản → 2 giải pháp, mỗi GP viết KỸ hơn
 - Nếu đề tài phong phú → 3 giải pháp, mỗi GP viết vừa đủ`}
 
-📌 CẤU TRÚC MỖI GIẢI PHÁP (KHAI THÁC TỐI ĐA):
+📌 CẤU TRÚC MỖI GIẢI PHÁP:
   🔹 Tên giải pháp: Đặt tên ẤN TƯỢNG, SÁNG TẠO (không chung chung)
   🔹 Các bước thực hiện: Viết CHI TIẾT từng bước
      - Mô tả CỤ THỂ cách làm (ai làm gì, ở đâu, khi nào, bằng công cụ gì)
-     - Ví dụ minh họa THỰC TẾ (giáo án mẫu, tình huống cụ thể, bài tập mẫu)
-     - Kết quả đạt được sau mỗi bước
+     - Ví dụ minh họa (giáo án mẫu, tình huống, bài tập mẫu)
+     - Sản phẩm/kết quả mong đợi sau mỗi bước (định tính; số liệu thật do giáo viên bổ sung)
   🔹 Điểm NỔI BẬT của giải pháp: 1-2 câu khẳng định tính ưu việt
 
 💡 VÍ DỤ CẤU TRÚC:
@@ -989,12 +821,11 @@ Gợi ý 2-3 vị trí nên đặt hình ảnh minh họa:
 
 ${getPageLimitPrompt()}
 ${getSectionPagePrompt('Phần III.1 (Nội dung giải pháp)', 'partIII_1')}
-`,
-          nextStep: GenerationStep.PART_III_1
-        },
-        [GenerationStep.PART_III_1]: {
-          prompt: `
-Tiếp tục viết PHẦN III.2: TÍNH MỚI, TÍNH SÁNG TẠO (1,5-2 trang).
+`;
+
+      case GenerationStep.PART_III_2:
+        return `${context}
+NHIỆM VỤ: Viết PHẦN III.2: TÍNH MỚI, TÍNH SÁNG TẠO (khoảng ${formatPages(alloc.partIII_2.pages)} trang).
 
 ━━━━ MỤC ĐÍCH: THUYẾT PHỤC HỘI ĐỒNG ĐÂY KHÔNG PHẢI SAO CHÉP ━━━━
 
@@ -1011,17 +842,13 @@ Tiếp tục viết PHẦN III.2: TÍNH MỚI, TÍNH SÁNG TẠO (1,5-2 trang).
 - Sử dụng các cụm từ: "Thay vì... như trước đây, giải pháp mới đã...", "Điểm đột phá của sáng kiến nằm ở chỗ..."
 - Có thể dùng bảng so sánh Markdown: | Tiêu chí | Giải pháp cũ | Giải pháp mới |
 
-Đề tài: "${userInfo.topic}"
-Cấp: ${userInfo.level}, Môn: ${userInfo.subject}
-
 ${getPageLimitPrompt()}
 ${getSectionPagePrompt('Phần III.2 (Tính mới, tính sáng tạo)', 'partIII_2')}
-`,
-          nextStep: GenerationStep.PART_III_2
-        },
-        [GenerationStep.PART_III_2]: {
-          prompt: `
-Tiếp tục viết PHẦN III.3: PHẠM VI ẢNH HƯỞNG, KHẢ NĂNG ÁP DỤNG CỦA SÁNG KIẾN (1-1,5 trang).
+`;
+
+      case GenerationStep.PART_III_3:
+        return `${context}
+NHIỆM VỤ: Viết PHẦN III.3: PHẠM VI ẢNH HƯỞNG, KHẢ NĂNG ÁP DỤNG CỦA SÁNG KIẾN (khoảng ${formatPages(alloc.partIII_3.pages)} trang).
 
 ━━━━ CHỨNG MINH SÁNG KIẾN KHÔNG CHỈ CHO RIÊNG MÌNH ━━━━
 
@@ -1032,189 +859,334 @@ Tiếp tục viết PHẦN III.3: PHẠM VI ẢNH HƯỞNG, KHẢ NĂNG ÁP DỤ
 
 📌 2. PHẠM VI ẢNH HƯỞNG:
 - Tác động tích cực đến ĐỒNG NGHIỆP: thông qua các buổi chuyên đề, sinh hoạt chuyên môn, trao đổi kinh nghiệm
-- Tác động đến ${userInfo.researchSubjects || 'HỌC SINH'}: thay đổi thái độ, kỹ năng, kết quả học tập
+- Tác động đến ${subjects}: thay đổi thái độ, kỹ năng, kết quả học tập
 - Tác động đến CỘNG ĐỒNG/PHỤ HUYNH (nếu có)
-- Nếu đã được báo cáo tại hội nghị cấp quận/thành phố → nêu rõ
-
-Đơn vị: ${userInfo.applicationUnit || userInfo.school}
-Địa phương: ${userInfo.location}
+- Chỉ nêu việc đã báo cáo tại hội nghị/chuyên đề nếu người dùng cung cấp; nếu không, ghi [cần bổ sung nếu có]
 
 ${getPageLimitPrompt()}
 ${getSectionPagePrompt('Phần III.3 (Phạm vi ảnh hưởng)', 'partIII_3')}
-`,
-          nextStep: GenerationStep.PART_III_3
-        },
-        [GenerationStep.PART_III_3]: {
-          prompt: `
-Tiếp tục viết PHẦN III.4: HIỆU QUẢ, LỢI ÍCH THU ĐƯỢC TỪ SÁNG KIẾN (khoảng 1 trang + minh chứng).
+`;
+
+      case GenerationStep.PART_III_4:
+        return `${context}
+NHIỆM VỤ: Viết PHẦN III.4: HIỆU QUẢ, LỢI ÍCH THU ĐƯỢC TỪ SÁNG KIẾN (khoảng ${formatPages(alloc.partIII_4.pages)} trang).
 
 ━━━━ SO SÁNH TRƯỚC & SAU - ĐỊNH LƯỢNG + ĐỊNH TÍNH ━━━━
 
 📌 1. HIỆU QUẢ ĐỊNH LƯỢNG (BẮT BUỘC CÓ BẢNG BIỂU):
 - Bảng so sánh Markdown: | Tiêu chí | Trước khi áp dụng | Sau khi áp dụng | Mức tăng/giảm |
-- Tỷ lệ ${userInfo.researchSubjects || 'học sinh'} khá giỏi tăng bao nhiêu %
-- Điểm số khảo sát, số giờ tiết kiệm, kết quả kiểm tra...
-- ⚠️ DÙNG SỐ LIỆU LẺ TỰ NHIÊN: 31/45 em (68,9%) thay vì 70%, 23/45 em (51,1%) thay vì 50%
-- Có thể thêm biểu đồ mô tả bằng text nếu phù hợp
+- Tiêu chí gợi ý: tỉ lệ ${subjects} đạt mức khá/giỏi, điểm khảo sát, số giờ tiết kiệm, kết quả kiểm tra...
+- ⚠️ CHỈ điền số liệu người dùng cung cấp; ô chưa có dữ liệu ghi [...] và thêm ghi chú [cần điền số liệu thực tế] dưới bảng
+- Mô tả ngắn cách thu thập số liệu (phiếu khảo sát, bài kiểm tra, thời điểm đo) để giáo viên tự thực hiện
 
 📌 2. HIỆU QUẢ ĐỊNH TÍNH:
 - Sự thay đổi về nhận thức, thái độ, không khí học tập/làm việc
-- Sự hứng thú của ${userInfo.researchSubjects || 'học sinh'}
-- Sự hài lòng của phụ huynh hoặc cấp trên
+- Sự hứng thú của ${subjects}
+- Sự hài lòng của phụ huynh hoặc cấp trên (không bịa lời nhận xét cụ thể của người thật)
 
 📌 3. LỢI ÍCH KINH TẾ - XÃ HỘI (nếu có):
 - Tiết kiệm chi phí ngân sách
 - Giá trị tinh thần tốt đẹp cho cộng đồng giáo dục
 
 📌 4. MINH CHỨNG:
-- Nhắc đến các phụ lục đính kèm: hình ảnh, video, sản phẩm của ${userInfo.researchSubjects || 'học sinh'}, phiếu nhận xét của đồng nghiệp
+- Nhắc đến các phụ lục đính kèm: hình ảnh, video, sản phẩm của ${subjects}, phiếu nhận xét của đồng nghiệp
 - Ghi chú: "(Xem Phụ lục 1, 2, 3...)"
-
-Đề tài: "${userInfo.topic}"
-Đối tượng: ${userInfo.researchSubjects || 'Học sinh tại đơn vị'}
-Thời gian: ${userInfo.timeframe || 'Năm học hiện tại'}
 
 ${getPageLimitPrompt()}
 ${getSectionPagePrompt('Phần III.4 (Hiệu quả, lợi ích)', 'partIII_4')}
-`,
-          nextStep: GenerationStep.PART_III_4
-        },
-        [GenerationStep.PART_III_4]: {
-          prompt: `
-✅ BẢN MÔ TẢ SÁNG KIẾN ĐÃ HOÀN THÀNH!
-
-Bạn đã viết xong toàn bộ nội dung Bản mô tả sáng kiến.
-Bao gồm: I. Thông tin chung, II. Mô tả giải pháp đã biết, III.1-III.4 Nội dung giải pháp.
-
-📌 BÂY GIỜ BẠN CÓ THỂ:
-1. Xuất file Word để chỉnh sửa chi tiết
-2. Kiểm tra lại nội dung và định dạng
-
-Chúc mừng bạn đã hoàn thành bản mô tả sáng kiến!`,
-          nextStep: GenerationStep.COMPLETED,
-          skipAppend: true
-        }
-      };
-      const stepConfig = nextStepMap[state.step];
-      if (!stepConfig) return;
-      currentStepPrompt = stepConfig.prompt;
-      nextStepEnum = stepConfig.nextStep;
-      shouldAppend = !stepConfig.skipAppend;
-    }
-
-    if (!currentStepPrompt) return;
-
-    const controller = createAbortController();
-    setState(prev => ({ ...prev, isStreaming: true, error: null, step: nextStepEnum }));
-
-    try {
-      let sectionText = "\n\n---\n\n";
-      // Throttle: Batch nhiều chunk lại, chỉ update UI mỗi 150ms để tránh đơ
-      let pendingChunks = '';
-      let lastFlush = Date.now();
-      const FLUSH_INTERVAL = 150; // ms
-
-      const flushPending = () => {
-        if (pendingChunks && shouldAppend) {
-          const toFlush = pendingChunks;
-          pendingChunks = '';
-          setState(prev => ({
-            ...prev,
-            fullDocument: prev.fullDocument + toFlush
-          }));
-        }
-      };
-
-      await sendMessageStream(currentStepPrompt, (chunk) => {
-        sectionText += chunk;
-        if (shouldAppend) {
-          pendingChunks += chunk;
-          const now = Date.now();
-          if (now - lastFlush >= FLUSH_INTERVAL) {
-            lastFlush = now;
-            flushPending();
-          }
-        }
-      }, { signal: controller.signal });
-
-      // Flush phần còn lại sau khi stream kết thúc
-      flushPending();
-
-      // Auto-continue: Nếu output bị cắt giữa chừng (AI hết token), tự động yêu cầu viết tiếp
-      const trimmedSection = sectionText.trim();
-      const lastLine = trimmedSection.split('\n').pop()?.trim() || '';
-      const isTruncated = (
-        lastLine.endsWith('|') || // Bảng bị cắt
-        lastLine.endsWith(',') || // Câu bị cắt
-        lastLine.endsWith(':') || // Đang liệt kê
-        (lastLine.length > 10 && !lastLine.endsWith('.') && !lastLine.endsWith('!') && !lastLine.endsWith('"') && !lastLine.endsWith(')') && !lastLine.endsWith('*') && !lastLine.endsWith('---') && !lastLine.endsWith('```')) // Kết thúc bất thường
-      );
-
-      if (isTruncated && shouldAppend) {
-        console.log('⚠️ Output bị cắt, tự động tiếp tục viết...');
-        // Gửi lệnh tiếp tục
-        let continuedText = '';
-        let pendingCont = '';
-        let lastFlushCont = Date.now();
-
-        await sendMessageStream(
-          'Tiếp tục viết từ chỗ bạn dừng lại. KHÔNG lặp lại nội dung đã viết. Viết tiếp ngay từ chỗ bị cắt.',
-          (chunk) => {
-            continuedText += chunk;
-            pendingCont += chunk;
-            const now = Date.now();
-            if (now - lastFlushCont >= FLUSH_INTERVAL) {
-              lastFlushCont = now;
-              const toFlush = pendingCont;
-              pendingCont = '';
-              setState(prev => ({ ...prev, fullDocument: prev.fullDocument + toFlush }));
-            }
-          },
-          { signal: controller.signal }
-        );
-        // Flush cuối
-        if (pendingCont) {
-          const toFlush = pendingCont;
-          pendingCont = '';
-          setState(prev => ({ ...prev, fullDocument: prev.fullDocument + toFlush }));
-        }
-      }
-
-      setFallbackNotice(null);
-      setState(prev => ({ ...prev, isStreaming: false }));
-
-    } catch (error: any) {
-      setFallbackNotice(null);
-      const errorType = parseApiError(error);
-      if (currentProvider === 'gemini' && (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT')) {
-        const rotation = apiKeyManager.markKeyError(apiKey, errorType);
-        if (rotation.success && rotation.newKey) {
-          console.log(`🔄 Tự động xoay key: ${rotation.message}`);
-          setApiKey(rotation.newKey);
-          localStorage.setItem('gemini_api_key', rotation.newKey);
-          initializeGeminiChat(rotation.newKey, selectedModel, currentProvider);
-          setState(prev => ({ ...prev, isStreaming: false, error: null }));
-          setTimeout(() => generateNextSection(), 500);
-          return;
-        }
-      }
-      setState(prev => ({ ...prev, isStreaming: false, error: error.message }));
+`;
     }
   };
 
-  // Export to Word
+  const buildContinuationPrompt = (originalPrompt: string, partial: string) => `${originalPrompt}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHẦN BẠN ĐÃ VIẾT (bị cắt do giới hạn độ dài đầu ra):
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${partial.slice(-6000)}
+[HẾT PHẦN ĐÃ VIẾT]
+
+Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nội dung đã viết, KHÔNG viết lại tiêu đề, KHÔNG thêm lời dẫn.`;
+
+  // ═══════════════════════════════════════════════════════════
+  // GENERATION: chỉ ghi nhận bước khi stream HOÀN TẤT
+  // ═══════════════════════════════════════════════════════════
+
+  const runStep = async (
+    targetStep: GenerationStep,
+    prompt: string,
+    options: { useSearch: boolean; onSuccess: (text: string) => void }
+  ) => {
+    if (!apiKey) {
+      setShowApiModal(true);
+      return;
+    }
+    if (stateRef.current.isStreaming) return;
+
+    const controller = createAbortController();
+    initializeGeminiChat(apiKey, selectedModel, currentProvider);
+    setState(prev => ({ ...prev, isStreaming: true, error: null, activeStep: targetStep, streamingText: '', failedStep: null }));
+
+    let text = '';
+    let lastFlush = 0;
+    const FLUSH_INTERVAL = 150; // ms - throttle cập nhật UI
+    const onChunk = (chunk: string) => {
+      text += chunk;
+      const now = Date.now();
+      if (now - lastFlush >= FLUSH_INTERVAL) {
+        lastFlush = now;
+        const snapshot = text;
+        setState(prev => ({ ...prev, streamingText: snapshot }));
+      }
+    };
+
+    try {
+      let result = await streamGenerate(prompt, onChunk, { signal: controller.signal, useSearch: options.useSearch });
+
+      // Tự viết tiếp khi output bị cắt do hết token (tối đa 2 lần)
+      for (let round = 0; round < 2 && result.finishReason === 'MAX_TOKENS'; round++) {
+        console.log('⚠️ Output bị cắt do giới hạn token, tự động viết tiếp...');
+        result = await streamGenerate(buildContinuationPrompt(prompt, text), onChunk, { signal: controller.signal, useSearch: false });
+      }
+
+      const finalText = text.trim();
+      if (!finalText) {
+        throw new Error('AI không trả về nội dung. Vui lòng thử lại hoặc chọn model khác.');
+      }
+
+      setFallbackNotice(null);
+      options.onSuccess(finalText);
+    } catch (error: any) {
+      setFallbackNotice(null);
+      const errorType = parseApiError(error);
+      const partial = (error instanceof PartialStreamError ? error.partialText : text).trim();
+      const message = errorType === 'ABORTED'
+        ? '🛑 Đã hủy quá trình. Nội dung các phần đã hoàn tất vẫn được giữ nguyên.'
+        : (error?.message || 'Không thể tạo nội dung.');
+
+      setState(prev => {
+        const next: GenerationState = {
+          ...prev,
+          isStreaming: false,
+          activeStep: null,
+          streamingText: '',
+          failedStep: targetStep,
+          error: partial && errorType !== 'ABORTED' ? `[AI dừng giữa chừng — phần dở dang được giữ để bạn xem] ${message}` : message
+        };
+        // Phần đã có bản cũ → giữ bản cũ; đang trống → giữ phần dở dang để người dùng xem rồi bấm "Thử lại"
+        if (partial) {
+          if (targetStep === GenerationStep.OUTLINE) {
+            if (!prev.outline.trim()) next.outline = partial;
+          } else if (isWrittenStep(targetStep) && !prev.sections[targetStep]?.trim()) {
+            next.sections = { ...prev.sections, [targetStep]: partial };
+          }
+        }
+        return next;
+      });
+    } finally {
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+    }
+  };
+
+  // Lập dàn ý mới từ form
+  const startGeneration = async () => {
+    lastActionRef.current = { kind: 'outline-new' };
+    await runStep(GenerationStep.OUTLINE, buildOutlinePrompt(), {
+      useSearch: true,
+      onSuccess: (text) => {
+        setAppendixDocument('');
+        setState(prev => ({
+          ...prev,
+          isStreaming: false,
+          activeStep: null,
+          streamingText: '',
+          error: null,
+          failedStep: null,
+          step: GenerationStep.OUTLINE,
+          outline: text,
+          sections: {},
+          legacyBody: undefined
+        }));
+      }
+    });
+  };
+
+  // Viết lại dàn ý theo góp ý — dàn ý cũ được giữ nguyên nếu lỗi
+  const regenerateOutline = async (feedbackOverride?: string) => {
+    const feedback = (feedbackOverride ?? outlineFeedback).trim();
+    if (!feedback) return;
+    lastActionRef.current = { kind: 'outline-regenerate', feedback };
+    await runStep(GenerationStep.OUTLINE, buildRegenerateOutlinePrompt(stateRef.current.outline, feedback), {
+      useSearch: false,
+      onSuccess: (text) => {
+        setOutlineFeedback('');
+        setState(prev => ({
+          ...prev,
+          isStreaming: false,
+          activeStep: null,
+          streamingText: '',
+          error: null,
+          failedStep: null,
+          step: Math.max(prev.step, GenerationStep.OUTLINE),
+          outline: text
+        }));
+      }
+    });
+  };
+
+  // Viết (hoặc viết lại) đúng một phần — chỉ thay nội dung của phần đó
+  const generateSection = async (step: WrittenSectionStep) => {
+    lastActionRef.current = { kind: 'section', step };
+    await runStep(step, buildSectionPrompt(step, stateRef.current), {
+      useSearch: step === GenerationStep.PART_II,
+      onSuccess: (text) => {
+        setState(prev => ({
+          ...prev,
+          isStreaming: false,
+          activeStep: null,
+          streamingText: '',
+          error: null,
+          failedStep: null,
+          sections: { ...prev.sections, [step]: text },
+          // III.4 là phần cuối → đánh dấu hoàn tất luôn, không gọi thêm API
+          step: Math.max(prev.step, step === GenerationStep.PART_III_4 ? GenerationStep.COMPLETED : step)
+        }));
+      }
+    });
+  };
+
+  const generateNextSection = () => {
+    const current = stateRef.current;
+    if (current.isStreaming) return;
+
+    if (current.step === GenerationStep.OUTLINE) {
+      // Chốt dàn ý: Phần I dựng từ form (không gọi API, không nối chuỗi nên không thể nhân đôi)
+      setState(prev => ({ ...prev, step: GenerationStep.PART_I, error: null, failedStep: null }));
+      generateSection(GenerationStep.PART_II);
+      return;
+    }
+    if (current.step === GenerationStep.PART_I) {
+      generateSection(GenerationStep.PART_II);
+      return;
+    }
+    const nextStep = current.step + 1;
+    if (isWrittenStep(nextStep)) {
+      generateSection(nextStep);
+    } else if (current.step === GenerationStep.PART_III_4) {
+      setState(prev => ({ ...prev, step: GenerationStep.COMPLETED }));
+    }
+  };
+
+  // Chạy lại đúng thao tác vừa lỗi
+  const retryLastAction = () => {
+    const manager = getKeyManager(currentProvider);
+    if (!manager.hasAvailableKeys()) {
+      manager.resetAllKeys();
+      const freshKey = manager.getActiveKey();
+      if (freshKey) {
+        setApiKey(freshKey);
+        initializeGeminiChat(freshKey, selectedModel, currentProvider);
+      }
+    }
+
+    const action = lastActionRef.current;
+    setState(prev => ({ ...prev, error: null }));
+    if (!action) {
+      generateNextSection();
+    } else if (action.kind === 'outline-new') {
+      startGeneration();
+    } else if (action.kind === 'outline-regenerate') {
+      regenerateOutline(action.feedback);
+    } else {
+      generateSection(action.step);
+    }
+  };
+
+  // Handle Input Changes
+  const handleUserChange = (field: keyof UserInfo, value: string) => {
+    setUserInfo(prev => {
+      const updated = { ...prev, [field]: value };
+      // Reset grade khi đổi cấp học giữa bậc phổ thông và bậc cao
+      if (field === 'level') {
+        const wasHigherEd = HIGHER_ED_LEVELS.includes(prev.level);
+        const isHigherEdLevel = HIGHER_ED_LEVELS.includes(value as string);
+        if (wasHigherEd !== isHigherEdLevel) {
+          updated.grade = '';
+        }
+      }
+      return updated;
+    });
+  };
+
+  // Sửa tay dàn ý
+  const handleOutlineUpdate = (newContent: string) => {
+    setState(prev => ({ ...prev, outline: newContent }));
+  };
+
+  // Nhập dàn ý thủ công (bỏ qua bước AI lập dàn ý)
+  const handleManualOutlineSubmit = (content: string) => {
+    if (!apiKey) {
+      setShowApiModal(true);
+      return;
+    }
+    setAppendixDocument('');
+    setState({ ...INITIAL_STATE, step: GenerationStep.OUTLINE, outline: content });
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // KIỂM TRA SỐ LIỆU & XUẤT FILE
+  // ═══════════════════════════════════════════════════════════
+
+  const bodyMarkdown = useMemo(() => composeBody(state, false), [state]);
+
+  const integrityReport = useMemo(() => {
+    if (state.isStreaming || !bodyMarkdown) return null;
+    const sources = [
+      ...Object.values(userInfo).filter((v): v is string => typeof v === 'string'),
+      String(userInfo.pageLimit || ''),
+    ];
+    return checkDataIntegrity(bodyMarkdown, sources);
+  }, [bodyMarkdown, state.isStreaming, userInfo]);
+
+  const confirmIntegrityBeforeExport = (): boolean => {
+    if (!integrityReport) return true;
+    const { unverifiedNumbers, placeholderCount } = integrityReport;
+    if (unverifiedNumbers.length === 0 && placeholderCount === 0) return true;
+
+    const lines: string[] = [];
+    if (unverifiedNumbers.length > 0) {
+      const examples = unverifiedNumbers.slice(0, 5).map(item => item.value).join('; ');
+      lines.push(`• ${unverifiedNumbers.length} số liệu không có trong thông tin bạn cung cấp (VD: ${examples}).`);
+    }
+    if (placeholderCount > 0) {
+      lines.push(`• ${placeholderCount} chỗ trống [...] cần điền số liệu/nguồn thật.`);
+    }
+    return window.confirm(
+      `⚠️ KIỂM TRA SỐ LIỆU TRƯỚC KHI NỘP\n\n${lines.join('\n')}\n\nHãy thay bằng số liệu, minh chứng thật của bạn trước khi nộp hội đồng.\n\nVẫn xuất file Word?`
+    );
+  };
+
   const exportToWord = async () => {
     try {
-      const { exportSKKNToDocx } = await import('./services/docxExporter');
-      const filename = `SangKien_${userInfo.topic.substring(0, 30).replace(/[^a-zA-Z0-9\u00C0-\u1EF9]/g, '_')}.docx`;
-      await exportSKKNToDocx(state.fullDocument, userInfo, filename);
+      const safeTopic = userInfo.topic.substring(0, 30).replace(/[^a-zA-Z0-9À-ỹ]/g, '_');
+      const docx = await import('./services/docxExporter');
+      if (!bodyMarkdown) {
+        if (!state.outline.trim()) {
+          alert('Chưa có nội dung để xuất.');
+          return;
+        }
+        await docx.exportMarkdownToDocx(state.outline, `DanY_${safeTopic}.docx`);
+        return;
+      }
+      if (!confirmIntegrityBeforeExport()) return;
+      await docx.exportSKKNToDocx(bodyMarkdown, userInfo, `SangKien_${safeTopic}.docx`);
     } catch (error: any) {
       console.error('Export error:', error);
       alert('Có lỗi khi xuất file. Vui lòng thử lại.');
     }
   };
 
-  // Generate Appendix - Function riêng để tạo phụ lục
+  // Tạo phụ lục — prompt tự chứa nội dung sáng kiến
   const generateAppendix = async () => {
     if (!apiKey) {
       setShowApiModal(true);
@@ -1223,55 +1195,52 @@ Chúc mừng bạn đã hoàn thành bản mô tả sáng kiến!`,
 
     try {
       setIsAppendixLoading(true);
+      initializeGeminiChat(apiKey, selectedModel, currentProvider);
 
       const appendixPrompt = `
-Dựa trên BẢN MÔ TẢ SÁNG KIẾN đã viết hoàn chỉnh, hãy tạo PHỤ LỤC bổ sung:
+Dựa trên BẢN MÔ TẢ SÁNG KIẾN dưới đây, hãy tạo PHỤ LỤC bổ sung.
+${buildProjectInfo()}
 
-ĐỀ TÀI: "${userInfo.topic}"
-MÔN: ${userInfo.subject} - CẤP: ${userInfo.level} - LỚP: ${userInfo.grade}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+NỘI DUNG SÁNG KIẾN ĐÃ VIẾT:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${truncateForPrompt(bodyMarkdown, 30000)}
+[HẾT NỘI DUNG]
 
 PHỤ LỤC CẦN CÓ:
-1. Phiếu khảo sát (trước và sau áp dụng sáng kiến)
+1. Phiếu khảo sát (trước và sau áp dụng sáng kiến) — bộ câu hỏi để giáo viên dùng thật
 2. Đề kiểm tra / Đề đánh giá (nếu phù hợp)
-3. Bảng tổng hợp kết quả
+3. Bảng tổng hợp kết quả — MẪU BẢNG TRỐNG, các ô số liệu ghi [...] để giáo viên điền sau khi khảo sát
 4. Ảnh minh họa (placeholder: [HÌNH ẢNH: mô tả])
 5. Các biểu mẫu, công cụ hỗ trợ
-
+${DATA_INTEGRITY_RULE}
 Format: Markdown chuẩn, bảng biểu dùng | | |
 `;
 
       let appendixText = "";
-      let pendingAppendix = '';
-      let lastFlushAppendix = Date.now();
-      const FLUSH_APPENDIX = 150; // ms - throttle giống các phần khác
-      await sendMessageStream(appendixPrompt, (chunk) => {
+      let lastFlushAppendix = 0;
+      await streamGenerate(appendixPrompt, (chunk) => {
         appendixText += chunk;
-        pendingAppendix += chunk;
         const now = Date.now();
-        if (now - lastFlushAppendix >= FLUSH_APPENDIX) {
+        if (now - lastFlushAppendix >= 150) {
           lastFlushAppendix = now;
-          const text = appendixText;
-          pendingAppendix = '';
-          setAppendixDocument(text);
+          setAppendixDocument(appendixText);
         }
-      });
-      // Flush cuối cùng
+      }, { useSearch: false });
       setAppendixDocument(appendixText);
-
-      setIsAppendixLoading(false);
     } catch (error: any) {
       console.error('Appendix error:', error);
+      alert(`Có lỗi khi tạo phụ lục: ${getFriendlyErrorMessage(error).message}`);
+    } finally {
+      setFallbackNotice(null);
       setIsAppendixLoading(false);
-      setAppendixDocument('');
-      alert('Có lỗi khi tạo phụ lục. Vui lòng thử lại.');
     }
   };
 
-  // Export Appendix to Word
   const exportAppendixToWord = async () => {
     try {
       const { exportMarkdownToDocx } = await import('./services/docxExporter');
-      const filename = `PhuLuc_${userInfo.topic.substring(0, 20).replace(/[^a-zA-Z0-9\u00C0-\u1EF9]/g, '_')}.docx`;
+      const filename = `PhuLuc_${userInfo.topic.substring(0, 20).replace(/[^a-zA-Z0-9À-ỹ]/g, '_')}.docx`;
       await exportMarkdownToDocx(appendixDocument, filename);
     } catch (error: any) {
       console.error('Export appendix error:', error);
@@ -1279,7 +1248,39 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
     }
   };
 
-  // Render Logic
+  // ═══════════════════════════════════════════════════════════
+  // RENDER
+  // ═══════════════════════════════════════════════════════════
+
+  // Nội dung xem trước = đúng nội dung sẽ xuất (Phần I + II → III.4); ở bước dàn ý thì hiện dàn ý
+  const previewContent = (() => {
+    if (state.isStreaming && state.activeStep === GenerationStep.OUTLINE) return state.streamingText;
+    if (state.step <= GenerationStep.OUTLINE && !(state.isStreaming && state.activeStep !== null && state.activeStep > GenerationStep.OUTLINE)) {
+      return state.outline;
+    }
+    const body = composeBody(state, true);
+    return [buildPartIMarkdown(userInfo), body].filter(Boolean).join(SECTION_SEPARATOR);
+  })();
+
+  const showForm = state.step === GenerationStep.INPUT_FORM
+    && state.activeStep === null
+    && state.failedStep !== GenerationStep.OUTLINE;
+
+  const progressStep = state.isStreaming && state.activeStep !== null ? state.activeStep : state.step;
+
+  const handleStepClick = (stepNum: GenerationStep) => {
+    if (state.isStreaming) return;
+    if ((stepNum === GenerationStep.INPUT_FORM || stepNum === GenerationStep.OUTLINE) && stepNum < state.step) {
+      setState(prev => ({ ...prev, step: stepNum, error: null, failedStep: null }));
+      return;
+    }
+    if (isWrittenStep(stepNum) && stepNum <= state.step && state.sections[stepNum]) {
+      if (confirm(`Viết lại ${STEPS_INFO[stepNum].label}? Nội dung hiện tại của phần này chỉ được thay thế khi AI viết xong.`)) {
+        generateSection(stepNum);
+      }
+    }
+  };
+
   const renderSidebar = () => {
     return (
       <div className="w-full lg:w-80 bg-gradient-to-b from-white to-sky-50 border-r border-sky-100 p-6 flex-shrink-0 flex flex-col h-full overflow-y-auto shadow-[4px_0_24px_rgba(56,189,248,0.08)]">
@@ -1294,43 +1295,40 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
         {/* Progress Stepper */}
         <div className="space-y-6">
           {Object.entries(STEPS_INFO).map(([key, info]) => {
-            const stepNum = parseInt(key);
+            const stepNum = parseInt(key) as GenerationStep;
 
             let statusColor = "text-gray-400 border-gray-200";
             let icon = <div className="w-2 h-2 rounded-full bg-gray-300" />;
+            const isCompleted = stepNum <= state.step && (stepNum > GenerationStep.INPUT_FORM || state.step > GenerationStep.INPUT_FORM);
 
-            // ERROR STATE HANDLING
-            if (state.error && state.step === stepNum) {
+            if (state.error && state.failedStep === stepNum) {
               statusColor = "text-red-600 border-red-600 bg-red-50";
               icon = <AlertTriangle className="w-4 h-4 text-red-600" />;
-            }
-            else if (state.step === stepNum && state.isStreaming) {
+            } else if (state.isStreaming && state.activeStep === stepNum) {
               statusColor = "text-sky-600 border-sky-600 bg-sky-50";
               icon = <div className="w-2 h-2 rounded-full bg-sky-500 animate-ping" />;
-            } else if (state.step > stepNum) {
+            } else if (isCompleted) {
               statusColor = "text-sky-800 border-sky-200";
               icon = <CheckCircle className="w-4 h-4 text-sky-600" />;
-            } else if (state.step === stepNum) {
+            } else if (stepNum === state.step + 1) {
               statusColor = "text-sky-600 border-sky-600 font-bold";
               icon = <div className="w-2 h-2 rounded-full bg-sky-600" />;
             }
 
-            const isClickable = state.step > stepNum && !state.isStreaming;
-            const handleStepClick = () => {
-              if (isClickable) {
-                setState(prev => ({ ...prev, step: stepNum }));
-              }
-            };
+            const canRewrite = isWrittenStep(stepNum) && stepNum <= state.step && !!state.sections[stepNum];
+            const canGoBack = (stepNum === GenerationStep.INPUT_FORM || stepNum === GenerationStep.OUTLINE) && stepNum < state.step;
+            const isClickable = !state.isStreaming && (canRewrite || canGoBack);
 
             return (
               <div
                 key={key}
-                onClick={handleStepClick}
+                onClick={() => isClickable && handleStepClick(stepNum)}
+                title={canRewrite ? 'Bấm để viết lại phần này' : canGoBack ? 'Bấm để quay lại bước này' : undefined}
                 className={`flex items-start pl-4 border-l-2 ${statusColor.includes('border-sky') ? 'border-sky-500' : statusColor.includes('border-red') ? 'border-red-500' : 'border-gray-200'} py-1 transition-all ${isClickable ? 'cursor-pointer hover:bg-sky-50 rounded-r-lg' : ''}`}
               >
                 <div className="flex-1">
                   <h4 className={`text-sm ${statusColor.includes('text-sky') ? 'text-sky-900' : statusColor.includes('text-red') ? 'text-red-700' : 'text-gray-500'} font-medium`}>
-                    {state.error && state.step === stepNum ? "Đã dừng do lỗi" : info.label}
+                    {state.error && state.failedStep === stepNum ? "Đã dừng do lỗi" : info.label}
                   </h4>
                   <p className="text-xs text-gray-400">{info.description}</p>
                 </div>
@@ -1372,7 +1370,9 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                   <Trash2 size={13} />
                 </button>
               </div>
-              {sessionSavedAt && (
+              {sessionSaveError ? (
+                <p className="text-[11px] text-red-600 text-center">⚠️ {sessionSaveError}</p>
+              ) : sessionSavedAt && (
                 <p className="text-[10px] text-gray-400 text-center">
                   💾 Lưu lúc {sessionSavedAt}
                 </p>
@@ -1402,7 +1402,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                         />
                         <Button
                           variant="secondary"
-                          onClick={regenerateOutline}
+                          onClick={() => regenerateOutline()}
                           disabled={!outlineFeedback.trim()}
                           className="w-full text-sm"
                           icon={<RefreshCw size={14} />}
@@ -1422,23 +1422,23 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
               {/* Nút xuất Word */}
               {(state.step >= GenerationStep.OUTLINE) && (
                 <Button variant="secondary" onClick={exportToWord} className="w-full" icon={<Download size={16} />}>
-                  Xuất file Word
+                  {bodyMarkdown ? 'Xuất file Word' : 'Xuất Dàn ý (Word)'}
                 </Button>
               )}
 
               {/* Sau khi hoàn thành: hiển thị các nút phụ lục */}
               {state.step >= GenerationStep.COMPLETED && (
                 <>
-                  {!appendixDocument ? (
-                    <Button
-                      onClick={generateAppendix}
-                      isLoading={isAppendixLoading}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700"
-                      icon={<FileText size={16} />}
-                    >
-                      {isAppendixLoading ? 'Đang tạo phụ lục...' : 'TẠO PHỤ LỤC'}
-                    </Button>
-                  ) : (
+                  <Button
+                    onClick={generateAppendix}
+                    isLoading={isAppendixLoading}
+                    disabled={isAppendixLoading || state.isStreaming}
+                    className="w-full bg-emerald-600 hover:bg-emerald-700"
+                    icon={<FileText size={16} />}
+                  >
+                    {isAppendixLoading ? 'Đang tạo phụ lục...' : appendixDocument ? 'TẠO LẠI PHỤ LỤC' : 'TẠO PHỤ LỤC'}
+                  </Button>
+                  {appendixDocument && !isAppendixLoading && (
                     <Button
                       variant="secondary"
                       onClick={exportAppendixToWord}
@@ -1456,10 +1456,6 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
       </div>
     );
   };
-
-  if (checkingAuth) {
-    return <div className="h-screen w-screen bg-white flex items-center justify-center"></div>;
-  }
 
   if (!isUnlocked) {
     return <LockScreen onLogin={handleLogin} />;
@@ -1499,7 +1495,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                   Đã lưu lúc: {new Date(pendingSessionData.savedAt).toLocaleString('vi-VN')}
                 </p>
                 <p className="text-xs text-gray-500 mt-1">
-                  Tiến độ: Bước {pendingSessionData.state.step} / {GenerationStep.COMPLETED}
+                  Tiến độ: {STEPS_INFO[Math.min(pendingSessionData.state.step, GenerationStep.COMPLETED) as keyof typeof STEPS_INFO]?.label}
                 </p>
               </div>
               <div className="flex gap-3">
@@ -1552,7 +1548,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
           <div className="flex justify-between items-center">
             <h1 className="font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-sky-500 text-xl" style={{ fontFamily: 'Nunito, sans-serif' }}>SKKN 2026</h1>
             <span className="text-xs bg-blue-100 text-blue-700 px-3 py-1 rounded-full font-medium">
-              {STEPS_INFO[state.step < 9 ? state.step : 8].label}
+              {STEPS_INFO[Math.min(progressStep, GenerationStep.COMPLETED) as keyof typeof STEPS_INFO].label}
             </span>
           </div>
           <p className="text-xs text-blue-700 font-medium">✨ Trợ lý viết Sáng kiến thông minh</p>
@@ -1560,14 +1556,14 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
 
         {/* Fallback Notice Banner */}
         {fallbackNotice && (
-          <div className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800 shadow-sm">
+          <div role="status" aria-live="polite" className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800 shadow-sm">
             <Loader2 size={16} className="animate-spin text-amber-600 flex-shrink-0" />
             <span>{fallbackNotice}</span>
           </div>
         )}
 
         {state.error && (() => {
-          const errorInfo = getFriendlyErrorMessage({ message: state.error });
+          const errorInfo = getFriendlyErrorMessage(state.error);
           return (
             <div className="bg-gradient-to-r from-red-50 to-orange-50 border border-red-200 rounded-xl p-5 mb-4 shadow-sm">
               <div className="flex items-start gap-3 mb-3">
@@ -1577,6 +1573,9 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 <div className="flex-1">
                   <h3 className="font-bold text-red-800 text-lg">{errorInfo.title}</h3>
                   <p className="text-red-700 text-sm mt-1">{errorInfo.message}</p>
+                  {state.error.startsWith('[AI dừng giữa chừng') && (
+                    <p className="text-red-600 text-xs mt-1">Phần đang viết bị dừng giữa chừng; bước này chưa được ghi nhận là hoàn tất.</p>
+                  )}
                 </div>
               </div>
 
@@ -1605,40 +1604,22 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 >
                   🔑 Đổi API Key
                 </button>
-                {state.step > GenerationStep.INPUT_FORM && (
+                {state.failedStep !== null && (
                   <button
-                    onClick={() => {
-                      let keyToUse = apiKey;
-                      if (currentProvider === 'gemini') {
-                        const rotation = apiKeyManager.rotateToNextKey('manual_retry');
-                        if (rotation.success && rotation.newKey) {
-                          keyToUse = rotation.newKey;
-                          setApiKey(keyToUse);
-                          localStorage.setItem('gemini_api_key', keyToUse);
-                        } else {
-                          apiKeyManager.resetAllKeys();
-                          const freshKey = apiKeyManager.getActiveKey();
-                          if (freshKey) {
-                            keyToUse = freshKey;
-                            setApiKey(keyToUse);
-                            localStorage.setItem('gemini_api_key', keyToUse);
-                          }
-                        }
-                      }
-                      setState(prev => ({ ...prev, error: null }));
-                      initializeGeminiChat(keyToUse, selectedModel, currentProvider);
-                      const savedHistory = getChatHistory();
-                      if (savedHistory.length > 0) {
-                        setChatHistory(savedHistory);
-                      }
-                      setTimeout(() => {
-                        generateNextSection();
-                      }, 300);
-                    }}
-                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition-colors flex items-center gap-2"
+                    onClick={retryLastAction}
+                    disabled={state.isStreaming}
+                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition-colors flex items-center gap-2 disabled:opacity-50"
                   >
                     <RefreshCw size={16} />
-                    🔄 Thử lại (đổi key)
+                    🔄 Thử lại {STEPS_INFO[state.failedStep as keyof typeof STEPS_INFO]?.label}
+                  </button>
+                )}
+                {state.failedStep === GenerationStep.OUTLINE && state.step === GenerationStep.INPUT_FORM && (
+                  <button
+                    onClick={() => setState(prev => ({ ...prev, error: null, failedStep: null }))}
+                    className="px-4 py-2 bg-white border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                  >
+                    ← Quay lại form
                   </button>
                 )}
               </div>
@@ -1646,7 +1627,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
           );
         })()}
 
-        {state.step === GenerationStep.INPUT_FORM ? (
+        {showForm ? (
           <div className="flex-1 flex items-start justify-center overflow-y-auto">
             <SKKNForm
               userInfo={userInfo}
@@ -1667,12 +1648,12 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                   <div className="flex items-center gap-2">
                     <Loader2 size={16} className="text-sky-600 animate-spin" />
                     <span className="text-sm font-medium text-gray-700">
-                      {STEP_PROGRESS[state.step]?.label || 'Đang xử lý...'}
+                      {STEP_PROGRESS[progressStep]?.label || 'Đang xử lý...'}
                     </span>
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-xs font-bold text-sky-600">
-                      {STEP_PROGRESS[state.step]?.percent || 0}%
+                      {STEP_PROGRESS[progressStep]?.percent || 0}%
                     </span>
                     <button
                       onClick={cancelGeneration}
@@ -1687,7 +1668,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 <div className="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
                   <div
                     className="bg-gradient-to-r from-sky-400 to-sky-600 h-full transition-all duration-700 ease-out"
-                    style={{ width: `${STEP_PROGRESS[state.step]?.percent || 0}%` }}
+                    style={{ width: `${STEP_PROGRESS[progressStep]?.percent || 0}%` }}
                   />
                 </div>
                 <p className="text-xs text-gray-400 mt-1.5 text-center">
@@ -1696,23 +1677,58 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
               </div>
             )}
 
+            {/* Kiểm tra liêm chính số liệu */}
+            {integrityReport && (integrityReport.unverifiedNumbers.length > 0 || integrityReport.placeholderCount > 0) && (
+              <div className="mb-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-sm">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert size={18} className="text-amber-600 flex-shrink-0 mt-0.5" />
+                  <div className="flex-1">
+                    <p>
+                      <strong>Kiểm tra số liệu trước khi nộp:</strong>{' '}
+                      {integrityReport.unverifiedNumbers.length > 0 && <>{integrityReport.unverifiedNumbers.length} số liệu không có trong thông tin bạn cung cấp. </>}
+                      {integrityReport.placeholderCount > 0 && <>{integrityReport.placeholderCount} chỗ trống [...] cần điền số liệu/nguồn thật.</>}
+                    </p>
+                    {integrityReport.unverifiedNumbers.length > 0 && (
+                      <button
+                        onClick={() => setShowIntegrityDetails(v => !v)}
+                        className="mt-1 text-xs font-semibold text-amber-700 underline"
+                      >
+                        {showIntegrityDetails ? 'Ẩn chi tiết' : 'Xem chi tiết'}
+                      </button>
+                    )}
+                    {showIntegrityDetails && (
+                      <ul className="mt-2 max-h-40 overflow-y-auto space-y-1 text-xs">
+                        {integrityReport.unverifiedNumbers.map((item, index) => (
+                          <li key={index}>
+                            <span className="font-mono font-bold">{item.value}</span> — <span className="text-amber-800">{item.context}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <DocumentPreview
-              content={state.fullDocument}
-              onUpdate={handleDocumentUpdate}
+              content={previewContent}
+              onUpdate={handleOutlineUpdate}
               isEditable={state.step === GenerationStep.OUTLINE && !state.isStreaming}
               isStreaming={state.isStreaming}
             />
 
             {/* Mobile Controls Floating */}
             <div className="lg:hidden absolute bottom-4 left-4 right-4 flex gap-2 shadow-lg">
-              {!state.isStreaming && state.step < GenerationStep.COMPLETED && (
+              {!state.isStreaming && state.step >= GenerationStep.OUTLINE && state.step < GenerationStep.COMPLETED && (
                 <Button onClick={generateNextSection} className="flex-1 shadow-xl">
                   {state.step === GenerationStep.OUTLINE ? 'Chốt & Tiếp tục' : 'Viết tiếp'}
                 </Button>
               )}
-              <Button onClick={exportToWord} variant="secondary" className="bg-white shadow-xl text-sky-700">
-                <Download size={20} />
-              </Button>
+              {state.step >= GenerationStep.OUTLINE && (
+                <Button onClick={exportToWord} variant="secondary" className="bg-white shadow-xl text-sky-700">
+                  <Download size={20} />
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -1722,4 +1738,3 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
 };
 
 export default App;
-

@@ -464,3 +464,9 @@ body,
 .katex-html {
   white-space: normal;
 }
+
+/* ====== TAILWIND (build-time, thay cho cdn.tailwindcss.com) ======
+   Đặt cuối file để giữ thứ tự ưu tiên như bản CDN cũ (CDN chèn style sau index.css). */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

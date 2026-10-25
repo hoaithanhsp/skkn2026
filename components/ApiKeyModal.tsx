@@ -1,32 +1,33 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState } from 'react';
 import { Button } from './Button';
-import { Key, X, Zap, Cpu, Sparkles, ExternalLink, Cloud, Server } from 'lucide-react';
+import { Key, X, Zap, Cpu, Sparkles, ExternalLink, Cloud, Server, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import {
-    FALLBACK_MODELS,
-    AGENT_PLATFORM_MODELS,
     MODEL_INFO,
     AiProvider,
     GEMINI_MODEL_STORAGE_KEY,
-    LEGACY_GEMINI_MODEL_STORAGE_KEY
+    getSelectableModels,
+    getDefaultModel
 } from '../constants';
-import { isValidGoogleAiApiKey, maskGoogleAiApiKey } from '../services/googleAiApiKey';
+import { isValidGoogleAiApiKey } from '../services/googleAiApiKey';
+import { getKeyManager } from '../services/apiKeyManager';
+import { validateApiKey } from '../services/geminiService';
 
 interface ApiKeyModalProps {
     isOpen: boolean;
+    // key rỗng = dùng key hệ thống (.env) của provider đó
     onSave: (key: string, selectedModel: string, provider: AiProvider) => void;
     onClose: () => void;
     isDismissible?: boolean;
 }
 
-// Đọc API keys từ biến môi trường
-const getEnvApiKeys = (provider: AiProvider): string[] => {
-    const envVarName = provider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS';
-    const envKeys = import.meta.env[envVarName] || '';
-    if (!envKeys) return [];
-    return envKeys
-        .split(',')
-        .map((k: string) => k.trim())
-        .filter((k: string) => isValidGoogleAiApiKey(k));
+const API_KEY_LINKS: Record<AiProvider, { url: string; label: string }> = {
+    'gemini': { url: 'https://aistudio.google.com/apikey', label: 'Lấy Gemini API Key tại Google AI Studio' },
+    'agent-platform': { url: 'https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/api-keys', label: 'Hướng dẫn tạo Agent Platform API Key' },
+};
+
+const USER_KEY_STORAGE: Record<AiProvider, string> = {
+    'gemini': 'gemini_api_key',
+    'agent-platform': 'agent_platform_api_key',
 };
 
 const ModelIcon: React.FC<{ modelId: string }> = ({ modelId }) => {
@@ -35,98 +36,96 @@ const ModelIcon: React.FC<{ modelId: string }> = ({ modelId }) => {
     return <Cpu className="w-5 h-5" />;
 };
 
-export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClose, isDismissible = true }) => {
-    const [provider, setProvider] = useState<AiProvider>(() => {
-        const raw = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
-        if (raw === 'agent-platform') return 'agent-platform';
-        return 'gemini';
-    });
-    const [selectedModel, setSelectedModel] = useState(FALLBACK_MODELS[0]);
-    const [apiKey, setApiKey] = useState('');
+type CheckState = { status: 'idle' | 'checking' | 'ok' | 'error'; message?: string };
+
+const readStoredProvider = (): AiProvider =>
+    localStorage.getItem('google_ai_provider') === 'agent-platform' ? 'agent-platform' : 'gemini';
+
+// Key người dùng đã lưu của đúng dịch vụ (không sao chép key giữa hai vùng lưu trữ, không đưa key .env vào ô nhập)
+const readSavedUserKey = (provider: AiProvider): string => {
+    const savedKey = localStorage.getItem(USER_KEY_STORAGE[provider]) || '';
+    return getKeyManager(provider).isEnvKey(savedKey) ? '' : savedKey;
+};
+
+const readSavedModel = (provider: AiProvider): string => {
+    const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
+    return savedModel && getSelectableModels(provider).includes(savedModel) ? savedModel : getDefaultModel(provider);
+};
+
+// Chỉ mount nội dung khi mở → mỗi lần mở đọc lại cấu hình đã lưu
+export const ApiKeyModal: React.FC<ApiKeyModalProps> = (props) =>
+    props.isOpen ? <ApiKeyModalContent {...props} /> : null;
+
+const ApiKeyModalContent: React.FC<ApiKeyModalProps> = ({ onSave, onClose, isDismissible = true }) => {
+    const [provider, setProvider] = useState<AiProvider>(readStoredProvider);
+    const [selectedModel, setSelectedModel] = useState(() => readSavedModel(readStoredProvider()));
+    const [apiKey, setApiKey] = useState(() => readSavedUserKey(readStoredProvider()));
     const [error, setError] = useState('');
+    const [check, setCheck] = useState<CheckState>({ status: 'idle' });
 
-    // Lấy danh sách key từ env cho provider hiện tại
-    const envKeys = useMemo(() => getEnvApiKeys(provider), [provider]);
-    const hasEnvKeys = envKeys.length > 0;
+    const envKeyCount = getKeyManager(provider).getEnvKeyCount();
+    const hasEnvKeys = envKeyCount > 0;
+    const availableModels = getSelectableModels(provider);
 
-    const availableModels = provider === 'gemini' ? FALLBACK_MODELS : AGENT_PLATFORM_MODELS;
-    const storageKey = provider === 'gemini' ? 'gemini_api_key' : 'agent_platform_api_key';
-
-    // Load provider từ localStorage khi mở modal
-    useEffect(() => {
-        if (isOpen) {
-            const rawProvider = localStorage.getItem('google_ai_provider') || localStorage.getItem('ai_provider');
-            if (rawProvider === 'vertex') {
-                localStorage.setItem('google_ai_provider', 'gemini');
-                setProvider('gemini');
-            } else if (rawProvider === 'agent-platform' || rawProvider === 'gemini') {
-                setProvider(rawProvider);
-            }
-        }
-    }, [isOpen]);
-
-    // Load từ localStorage khi modal mở hoặc đổi provider
-    useEffect(() => {
-        if (isOpen) {
-            localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-            localStorage.removeItem('selected_model');
-            const savedKey = localStorage.getItem(storageKey) || '';
-            const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
-
-            setApiKey(savedKey);
-
-            // Chỉ set savedModel nếu nó thuộc provider hiện tại
-            if (savedModel && (availableModels as readonly string[]).includes(savedModel)) {
-                setSelectedModel(savedModel);
-            } else {
-                setSelectedModel(availableModels[0]);
-            }
-        }
-    }, [isOpen, provider]);
-
-    const handleSave = () => {
-        const trimmedKey = apiKey.trim();
-
-        // Nếu không nhập key → dùng key đầu tiên từ env
-        let keyToSave = trimmedKey;
-        if (!keyToSave && hasEnvKeys) {
-            keyToSave = envKeys[0];
-        }
-
-        if (!keyToSave) {
-            setError(`Vui lòng nhập API Key hoặc cấu hình ${provider === 'gemini' ? 'VITE_GEMINI_API_KEYS' : 'VITE_AGENT_PLATFORM_API_KEYS'} trong file .env`);
-            return;
-        }
-
-        if (!isValidGoogleAiApiKey(keyToSave)) {
-            setError('API Key không hợp lệ. Key phải bắt đầu bằng "AIzaSy..." hoặc "AQ..."');
-            return;
-        }
-
-        // Lưu vào localStorage theo chuẩn api.md v4.2
-        localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-        localStorage.removeItem('selected_model');
-        localStorage.removeItem('ai_provider');
-        localStorage.setItem(storageKey, keyToSave);
-        localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, selectedModel);
-        localStorage.setItem('google_ai_provider', provider);
-        localStorage.setItem('google_ai_provider_selection_source', 'manual');
-
+    const selectProvider = (nextProvider: AiProvider) => {
+        if (nextProvider === provider) return;
+        setProvider(nextProvider);
+        setApiKey(readSavedUserKey(nextProvider));
+        setSelectedModel(readSavedModel(nextProvider));
+        setCheck({ status: 'idle' });
         setError('');
-        onSave(keyToSave, selectedModel, provider);
     };
 
-    if (!isOpen) return null;
+    const resolveKey = (): string | null => {
+        const trimmedKey = apiKey.trim();
+        if (trimmedKey) {
+            if (!isValidGoogleAiApiKey(trimmedKey)) {
+                setError('API Key không hợp lệ. Key phải bắt đầu bằng "AIzaSy..." hoặc "AQ..." và không chứa dấu cách.');
+                return null;
+            }
+            return trimmedKey;
+        }
+        if (hasEnvKeys) return getKeyManager(provider).getActiveKey();
+        setError('Vui lòng cấu hình API Key trước khi sử dụng tính năng này.');
+        return null;
+    };
+
+    const handleCheckKey = async () => {
+        setError('');
+        const key = resolveKey();
+        if (!key) return;
+        setCheck({ status: 'checking' });
+        const result = await validateApiKey(key, provider, selectedModel);
+        if (result.ok) {
+            if (result.workingModel && result.workingModel !== selectedModel && availableModels.includes(result.workingModel)) {
+                setSelectedModel(result.workingModel);
+                setCheck({ status: 'ok', message: `${result.message} Đã chọn model này vì model trước không gọi được.` });
+            } else {
+                setCheck({ status: 'ok', message: result.message });
+            }
+        } else {
+            setCheck({ status: 'error', message: result.message });
+        }
+    };
+
+    const handleSave = () => {
+        setError('');
+        const trimmedKey = apiKey.trim();
+        if (!resolveKey()) return;
+        // Key rỗng → App dùng key hệ thống; key .env không bao giờ được ghi xuống localStorage
+        onSave(trimmedKey, selectedModel, provider);
+    };
 
     return (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col relative">
                 {/* Header */}
                 <div className="p-6 border-b border-gray-100 flex-shrink-0">
                     {isDismissible && (
                         <button
                             onClick={onClose}
                             className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 transition-colors"
+                            aria-label="Đóng"
                         >
                             <X size={20} />
                         </button>
@@ -145,7 +144,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
 
                 {/* Body - Scrollable */}
                 <div className="flex-1 overflow-y-auto p-6 space-y-6">
-                    
+
                     {/* Provider Selection */}
                     <div>
                         <label className="block text-sm font-medium text-gray-700 mb-3">
@@ -153,7 +152,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                         </label>
                         <div className="grid grid-cols-2 gap-3">
                             <button
-                                onClick={() => { setProvider('gemini'); setError(''); }}
+                                onClick={() => selectProvider('gemini')}
                                 className={`relative flex items-center gap-3 p-4 rounded-xl border-2 transition-all text-left ${provider === 'gemini'
                                     ? 'border-sky-500 bg-sky-50 shadow-sm'
                                     : 'border-gray-200 bg-white hover:border-sky-200 hover:bg-gray-50'
@@ -170,7 +169,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                                 </div>
                             </button>
                             <button
-                                onClick={() => { setProvider('agent-platform'); setError(''); }}
+                                onClick={() => selectProvider('agent-platform')}
                                 className={`relative flex items-center gap-3 p-4 rounded-xl border-2 transition-all text-left ${provider === 'agent-platform'
                                     ? 'border-purple-500 bg-purple-50 shadow-sm'
                                     : 'border-gray-200 bg-white hover:border-purple-200 hover:bg-gray-50'
@@ -198,6 +197,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                             {availableModels.map((modelId) => {
                                 const info = MODEL_INFO[modelId];
                                 const isSelected = selectedModel === modelId;
+                                const isDefault = modelId === getDefaultModel(provider);
                                 return (
                                     <button
                                         key={modelId}
@@ -212,7 +212,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                                                 <span className={`font-semibold ${isSelected ? (provider === 'agent-platform' ? 'text-purple-700' : 'text-sky-700') : 'text-gray-900'}`}>
                                                     {info?.name || modelId}
                                                 </span>
-                                                {info?.isDefault && (
+                                                {isDefault && (
                                                     <span className="px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700 rounded-full">
                                                         Default
                                                     </span>
@@ -241,91 +241,75 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ isOpen, onSave, onClos
                     {/* API Key Input */}
                     <div className="border-t pt-6">
                         <label className="block text-sm font-medium text-gray-700 mb-2">
-                            🔑 API Key {hasEnvKeys && <span className="text-green-600 font-normal">(Tùy chọn - đã có key mặc định)</span>}
+                            🔑 API Key {hasEnvKeys && <span className="text-green-600 font-normal">(Tùy chọn - đã có key hệ thống)</span>}
                         </label>
                         <input
                             type="password"
                             value={apiKey}
+                            autoComplete="off"
                             onChange={(e) => {
                                 setApiKey(e.target.value);
                                 setError('');
+                                setCheck({ status: 'idle' });
                             }}
-                            placeholder={hasEnvKeys ? "Để trống để dùng key mặc định, hoặc nhập key riêng (AIzaSy... hoặc AQ...)" : "Nhập API Key (AIzaSy... hoặc AQ...)"}
+                            placeholder={hasEnvKeys ? "Để trống để dùng key hệ thống, hoặc nhập key riêng (AIzaSy... hoặc AQ...)" : "Nhập API Key (AIzaSy... hoặc AQ...)"}
                             className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-sky-500 focus:border-transparent outline-none text-sm font-mono"
                         />
 
-                        {/* Error message */}
+                        <div className="mt-2 flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handleCheckKey}
+                                disabled={check.status === 'checking'}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-300 text-sky-700 bg-white hover:bg-sky-50 disabled:opacity-60"
+                            >
+                                {check.status === 'checking' ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                                {check.status === 'checking' ? 'Đang kiểm tra...' : 'Kiểm tra key'}
+                            </button>
+                            {check.status === 'ok' && (
+                                <span className="text-xs text-green-700 flex items-center gap-1"><CheckCircle2 size={14} /> {check.message}</span>
+                            )}
+                            {check.status === 'error' && (
+                                <span className="text-xs text-red-700 flex items-center gap-1"><AlertCircle size={14} /> {check.message}</span>
+                            )}
+                        </div>
+
                         {error && (
                             <div className="mt-2 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
                                 ⚠️ {error}
                             </div>
                         )}
 
-                        {/* Thông báo key mặc định */}
                         {hasEnvKeys && (
                             <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-700">
-                                ✅ Hệ thống đã có <strong>{envKeys.length} API Key</strong> được cấu hình sẵn. Bạn có thể bỏ trống ô trên để sử dụng key mặc định, hoặc nhập key riêng nếu muốn.
-                            </div>
-                        )}
-
-                        {/* Preset API Keys - chỉ hiện nếu có keys từ env */}
-                        {hasEnvKeys && (
-                            <div className="mt-4 p-4 bg-sky-50 border border-sky-200 rounded-lg">
-                                <p className="text-sm font-semibold text-sky-800 mb-2">
-                                    🔑 Chọn nhanh API Key có sẵn:
-                                </p>
-                                <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto">
-                                    {envKeys.map((key, idx) => {
-                                        const masked = maskGoogleAiApiKey(key);
-                                        const isActive = apiKey === key;
-                                        return (
-                                            <button
-                                                key={idx}
-                                                onClick={() => {
-                                                    setApiKey(key);
-                                                    setError('');
-                                                }}
-                                                className={`px-3 py-2 text-xs font-mono rounded-lg border transition-all text-left truncate ${isActive
-                                                    ? 'border-sky-500 bg-sky-100 text-sky-800 ring-2 ring-sky-300'
-                                                    : 'border-gray-200 bg-white text-gray-700 hover:border-sky-300 hover:bg-sky-50'
-                                                    }`}
-                                                title={`Key #${idx + 1}`}
-                                            >
-                                                🔑 {masked}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                                <p className="text-xs text-sky-600 mt-2 italic">
-                                    💡 Nhấn vào key bất kỳ để chọn. Nếu key hết lượt, hãy thử key khác.
-                                </p>
+                                ✅ Hệ thống đã có <strong>{envKeyCount} API Key</strong> được cấu hình sẵn cho {provider === 'gemini' ? 'Gemini API' : 'Agent Platform API'}. Bạn có thể bỏ trống ô trên để dùng, ứng dụng sẽ tự xoay key khi hết lượt.
                             </div>
                         )}
 
                         {/* Help text */}
                         <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-lg">
                             <p className="text-sm font-semibold text-amber-800 mb-2">
-                                📖 Hướng dẫn lấy API Key miễn phí:
+                                📖 Hướng dẫn lấy API Key:
                             </p>
                             <ol className="text-sm text-amber-700 space-y-1 list-decimal list-inside">
-                                <li>Truy cập Google AI Studio</li>
+                                <li>{provider === 'gemini' ? 'Truy cập Google AI Studio' : 'Mở Google Cloud Console của dự án'}</li>
                                 <li>Đăng nhập bằng tài khoản Google</li>
-                                <li>Nhấn "Create API Key" hoặc "Get API Key"</li>
+                                <li>{provider === 'gemini' ? 'Nhấn "Create API Key"' : 'Bật Agent Platform API và tạo API key'}</li>
                                 <li>Copy key và dán vào ô trên</li>
                             </ol>
                             <a
-                                href="https://aistudio.google.com/api-keys"
+                                href={API_KEY_LINKS[provider].url}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="mt-3 inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors text-sm font-medium"
                             >
                                 <ExternalLink size={16} />
-                                Lấy API Key tại đây
+                                {API_KEY_LINKS[provider].label}
                             </a>
                         </div>
 
                         <div className="mt-3 text-xs text-gray-500">
-                            <p>💡 API Key được lưu trên trình duyệt của bạn, không gửi đến bất kỳ server nào khác ngoài Google AI.</p>
+                            <p>💡 API Key bạn nhập được lưu trên trình duyệt này và chỉ gửi tới Google AI. Không dùng máy tính chung để lưu key.</p>
                         </div>
                     </div>
                 </div>
