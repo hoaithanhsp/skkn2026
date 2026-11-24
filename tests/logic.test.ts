@@ -5,13 +5,25 @@ import { createHash } from 'node:crypto';
 
 import { parseApiError, isFallbackableError, isKeyRelatedError, getOrderedModels } from '../services/geminiService';
 import { apiKeyManager, agentPlatformApiKeyManager } from '../services/apiKeyManager';
+import { normalizeGoogleAiApiKey, isValidGoogleAiApiKey } from '../services/googleAiApiKey';
 import { checkDataIntegrity } from '../services/integrityCheck';
 import { fixVietnameseCapitalization } from '../services/textProcessor';
 import { latexToPlainText, latexToDocxMath } from '../services/latexToDocx';
 import { cleanMarkdownForExport, parseMarkdown, removeLeadingPartI } from '../services/docxExporter';
 import { computePageAllocation } from '../services/pageAllocation';
 import { sha256Hex, verifyLogin, hasValidAuthSession, saveAuthSession } from '../services/auth';
-import { SYSTEM_INSTRUCTION, SECTION_III_1_PROMPT, GEMINI_FALLBACK_MODELS, DEFAULT_GEMINI_MODEL } from '../constants';
+import {
+  SYSTEM_INSTRUCTION,
+  SECTION_III_1_PROMPT,
+  FALLBACK_MODELS,
+  GEMINI_FALLBACK_MODELS,
+  AGENT_PLATFORM_MODELS,
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_MODEL_STORAGE_KEY,
+  LEGACY_GEMINI_MODEL_STORAGE_KEYS,
+  isGemini3Or4,
+  getModelConfigSafe
+} from '../constants';
 
 let passed = 0;
 let failed = 0;
@@ -38,7 +50,7 @@ const apiError = (status: number, statusText: string, message: string, reason?: 
   return error;
 };
 
-console.log('\n📌 Phân loại lỗi API (api.md VII.3)');
+console.log('\n📌 Phân loại lỗi API (api.md v5.0)');
 test('Key sai dạng 400 INVALID_ARGUMENT + API_KEY_INVALID → INVALID_API_KEY', () => {
   eq(parseApiError(apiError(400, 'INVALID_ARGUMENT', 'API key not valid. Please pass a valid API key.', 'API_KEY_INVALID')), 'INVALID_API_KEY');
 });
@@ -72,10 +84,31 @@ test('Hủy và hết thời gian chờ', () => {
   eq(parseApiError(new Error('⏰ Hết thời gian chờ phản hồi từ AI.')), 'TIMEOUT');
 });
 
-console.log('\n📌 Model');
-test('Model mặc định gemini-3.8-flash, không còn model deprecated 3.5-flash/3.7-flash', () => {
-  eq(DEFAULT_GEMINI_MODEL, 'gemini-3.8-flash');
-  ok(!GEMINI_FALLBACK_MODELS.includes('gemini-3.7-flash') && !GEMINI_FALLBACK_MODELS.includes('gemini-3.5-flash'), 'còn model deprecated');
+console.log('\n📌 Model (api.md v5.0)');
+test('Model mặc định gemini-4-hydrogen, storage v4, chuỗi 6 model Free Tier sạch', () => {
+  eq(DEFAULT_GEMINI_MODEL, 'gemini-4-hydrogen');
+  eq(GEMINI_MODEL_STORAGE_KEY, 'gemini_model_id_v4');
+  ok(LEGACY_GEMINI_MODEL_STORAGE_KEYS.includes('gemini_model_id_v38'), 'thiếu khóa di trú v38');
+  eq(FALLBACK_MODELS, [
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+  ]);
+  for (const deprecated of ['gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']) {
+    ok(!GEMINI_FALLBACK_MODELS.includes(deprecated), `còn model deprecated: ${deprecated}`);
+  }
+  ok(AGENT_PLATFORM_MODELS.includes('gemini-3-flash-preview'), 'Agent Platform thiếu gemini-3-flash-preview');
+});
+test('isGemini3Or4 & getModelConfigSafe chặn temperature/topP/topK/thinkingBudget trên Gemini 3 & 4', () => {
+  ok(isGemini3Or4('gemini-4-hydrogen') && isGemini3Or4('gemini-3.8-flash') && !isGemini3Or4('gemini-2.5-flash'), 'isGemini3Or4 sai');
+  const cfg4 = getModelConfigSafe('gemini-4-hydrogen');
+  ok(cfg4.temperature === undefined && cfg4.topP === undefined && cfg4.topK === undefined && cfg4.thinkingBudget === undefined, 'lộ tham số deprecated trên Gemini 4');
+  eq(cfg4.thinkingLevel, 'MEDIUM');
+  const cfgLite = getModelConfigSafe('gemini-3.5-flash-lite');
+  ok(cfgLite.thinkingLevel === undefined, 'Flash-Lite không nên gửi thinkingLevel');
 });
 test('Model người dùng chọn đứng đầu, danh sách không trùng', () => {
   const models = getOrderedModels('gemini-3.6-flash', 'gemini');
@@ -84,6 +117,12 @@ test('Model người dùng chọn đứng đầu, danh sách không trùng', () 
 });
 
 console.log('\n📌 Quản lý API key');
+test('normalizeGoogleAiApiKey làm sạch tiền tố GEMINI_API_KEY=/key= và dấu ngoặc kép', () => {
+  eq(normalizeGoogleAiApiKey('  "GEMINI_API_KEY=AIzaSyABC1234567890"  '), 'AIzaSyABC1234567890');
+  eq(normalizeGoogleAiApiKey("key='AQ.1234567890123'"), 'AQ.1234567890123');
+  ok(isValidGoogleAiApiKey('GEMINI_API_KEY="AIzaSyABC1234567890"'), 'phải nhận diện key hợp lệ sau chuẩn hóa');
+  ok(isValidGoogleAiApiKey('AQ.1234567890123'), 'phải chấp nhận key AQ');
+});
 test('Key hệ thống (.env) không bị ghi xuống localStorage', () => {
   eq(apiKeyManager.getEnvKeyCount(), 2);
   ok(apiKeyManager.getActiveKey(), 'phải có key hệ thống');
@@ -92,15 +131,31 @@ test('Key hệ thống (.env) không bị ghi xuống localStorage', () => {
   ok(!stored.includes('TEST_ENV_KEY'), 'key .env bị ghi vào localStorage');
   ok(!(localStorage.getItem('gemini_api_key') || '').includes('TEST_ENV_KEY'), 'key .env bị ghi vào gemini_api_key');
 });
-test('Key cooldown (429) không được trả lại; lỗi 503 không khóa key', () => {
+test('Key cooldown (429) không được trả lại; lỗi 503 không khóa key; cooldown riêng từng model', () => {
   apiKeyManager.resetAllKeys();
   const first = apiKeyManager.getActiveKey()!;
   apiKeyManager.markKeyError(first, 'MODEL_OVERLOADED');
   eq(apiKeyManager.getActiveKey(), first, 'key bị khóa do 503');
+
+  // Cooldown riêng trên gemini-4-hydrogen: key vẫn khả dụng cho gemini-3.8-flash!
+  apiKeyManager.markKeyModelQuotaError(first, 'gemini-4-hydrogen', 'QUOTA_EXCEEDED');
+  ok(!apiKeyManager.isKeyModelAvailable(first, 'gemini-4-hydrogen'), 'key phải bị cooldown trên gemini-4-hydrogen');
+  ok(apiKeyManager.isKeyModelAvailable(first, 'gemini-3.8-flash'), 'key phải vẫn dùng được trên gemini-3.8-flash');
+  ok(Object.keys(apiKeyManager.getActiveModelCooldowns(first)).includes('gemini-4-hydrogen'), 'thiếu model cooldown');
+  apiKeyManager.resetAllKeys();
+
   const rotation = apiKeyManager.markKeyError(first, 'QUOTA_EXCEEDED');
   ok(rotation.success && rotation.newKey !== first, 'không xoay sang key khác');
   ok(apiKeyManager.getActiveKey() !== first, 'trả lại key đang cooldown');
   apiKeyManager.resetAllKeys();
+});
+test('addKeysBulk thêm nhiều key, bỏ trùng/lỗi và clearAllUserKeys giữ key env', () => {
+  const bulk = apiKeyManager.addKeysBulk('GEMINI_API_KEY="AIzaSyBULK_KEY_00000000000001",\nAQ.BULK_KEY_00000000000002\ninvalid_key');
+  eq(bulk.added, 2);
+  eq(bulk.invalid, 1);
+  apiKeyManager.clearAllUserKeys();
+  eq(apiKeyManager.getUserKeys().length, 0);
+  eq(apiKeyManager.getHiddenEnvKeyCount(), 2);
 });
 test('Key người dùng lưu riêng theo từng provider', () => {
   apiKeyManager.useKey('AIzaSyUSER_GEMINI_KEY_00000000000001');

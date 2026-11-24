@@ -1,34 +1,105 @@
-
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
   SYSTEM_INSTRUCTION,
   AiProvider,
+  FALLBACK_MODELS,
   getFallbackModels,
   getSelectableModels,
-  getDefaultModel
+  getDefaultModel,
+  getModelConfigSafe,
+  isGemini3Or4
 } from "../constants";
 import { TitleAnalysisResult } from '../types';
-import { getKeyManager } from './apiKeyManager';
+import { apiKeyManager, getKeyManager } from './apiKeyManager';
 import { maskGoogleAiApiKey } from './googleAiApiKey';
 
 export type FallbackNoticeCallback = (notice: string | null) => void;
+export type KeyChangedCallback = (newKey: string) => void;
 
 let globalFallbackNoticeCallback: FallbackNoticeCallback | null = null;
+let globalKeyChangedCallback: KeyChangedCallback | null = null;
 
 export const setOnFallbackNotice = (callback: FallbackNoticeCallback | null) => {
   globalFallbackNoticeCallback = callback;
 };
 
-const emitFallbackNotice = (notice: string | null) => {
+export const setOnKeyChanged = (callback: KeyChangedCallback | null) => {
+  globalKeyChangedCallback = callback;
+};
+
+// Giữ alias tương thích ngược
+export const setOnActiveKeyChange = (listener: KeyChangedCallback | null) => {
+  globalKeyChangedCallback = listener;
+};
+
+const emitFallbackNotice = (notice: string | null, localCallback?: FallbackNoticeCallback) => {
+  localCallback?.(notice);
   globalFallbackNoticeCallback?.(notice);
 };
 
-// Thông báo cho App khi key đang dùng thay đổi do xoay key tự động
-let activeKeyListener: ((key: string) => void) | null = null;
-export const setOnActiveKeyChange = (listener: ((key: string) => void) | null) => {
-  activeKeyListener = listener;
+const emitKeyChanged = (newKey: string) => {
+  if (globalKeyChangedCallback && newKey) {
+    globalKeyChangedCallback(newKey);
+  }
 };
 
+// ============================================================
+// SERVER PROXY STATUS (Vercel Edge /api/gemini — giữ key ngầm 100%)
+// ============================================================
+export interface ServerProxyStatus {
+  checked: boolean;
+  available: boolean;
+  keyCount: number;
+}
+
+let serverProxyStatus: ServerProxyStatus = {
+  checked: false,
+  available: false,
+  keyCount: 0,
+};
+
+export const getServerProxyStatus = (): ServerProxyStatus => ({ ...serverProxyStatus });
+
+export const checkServerProxyAvailable = async (force = false): Promise<ServerProxyStatus> => {
+  if (serverProxyStatus.checked && !force) {
+    return { ...serverProxyStatus };
+  }
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    serverProxyStatus = { checked: true, available: false, keyCount: 0 };
+    return { ...serverProxyStatus };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch('/api/gemini', {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        serverProxyStatus = {
+          checked: true,
+          available: Boolean(data?.available),
+          keyCount: Number(data?.keyCount) || 0,
+        };
+      } else {
+        serverProxyStatus = { checked: true, available: false, keyCount: 0 };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    serverProxyStatus = { checked: true, available: false, keyCount: 0 };
+  }
+  return { ...serverProxyStatus };
+};
+
+// ============================================================
+// PHÂN LOẠI LỖI (api.md v5.0)
+// ============================================================
 export type ApiErrorType =
   | 'ABORTED'
   | 'TIMEOUT'
@@ -63,25 +134,62 @@ export class PartialStreamError extends Error {
   }
 }
 
-// Lấy mã HTTP: ưu tiên error.status (ApiError của SDK), sau đó mới dò "code": NNN trong message
+// Lấy mã HTTP thật của lỗi: ưu tiên error.status, sau đó mới dò "code": NNN / got status: NNN
 const getHttpStatus = (error: any, message: string): number | null => {
-  const candidates = [error?.status, error?.code, error?.cause?.status];
+  const candidates = [error?.status, error?.httpCode, error?.code, error?.cause?.status];
   for (const value of candidates) {
-    if (typeof value === 'number' && value >= 100 && value < 600) return value;
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value < 600) return value;
   }
   const codeMatch = message.match(/"code"\s*:\s*(\d{3})/);
   if (codeMatch) return Number(codeMatch[1]);
-  const statusMatch = message.match(/\b(?:status(?: code)?|HTTP)[:\s]+(\d{3})\b/i);
+  const statusMatch = message.match(/\b(?:got status|status(?: code)?|HTTP)[:\s]+(\d{3})\b/i);
   if (statusMatch) return Number(statusMatch[1]);
   return null;
 };
 
-// Phân loại lỗi — thứ tự kiểm tra theo api.md mục VII.3
+// Trích xuất thời gian gợi ý chờ thử lại (giây) từ thông báo lỗi 429 của Google
+export const extractRetryDelaySeconds = (error: any): number | undefined => {
+  let serialized = '';
+  try { serialized = JSON.stringify(error || {}); } catch { /* circular */ }
+  const raw = `${error?.message || ''} ${serialized}`;
+  const m1 = raw.match(/retry\s+in\s+([\d.]+)\s*s/i);
+  if (m1) return Math.ceil(Number(m1[1]));
+  const m2 = raw.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+  if (m2) return Math.ceil(Number(m2[1]));
+  return undefined;
+};
+
+// Nhận diện lỗi giới hạn theo phút (RPM/TPM) so với hết quota theo ngày (RPD)
+export const isPerMinuteRateLimit = (error: any): boolean => {
+  let serialized = '';
+  try { serialized = JSON.stringify(error || {}); } catch { /* circular */ }
+  const raw = `${error?.message || ''} ${serialized}`.toLowerCase();
+  if (raw.includes('perday') || raw.includes('per_day') || raw.includes('daily')) return false;
+  if (
+    raw.includes('perminute') ||
+    raw.includes('per_minute') ||
+    raw.includes('per minute') ||
+    raw.includes('requests per minute') ||
+    raw.includes('tokens per minute') ||
+    raw.includes('rate limit') ||
+    raw.includes('too many requests')
+  ) {
+    return true;
+  }
+  const delaySec = extractRetryDelaySeconds(error);
+  return delaySec !== undefined && delaySec > 0 && delaySec <= 90;
+};
+
 export const parseApiError = (error: any): ApiErrorType => {
   if (error instanceof PartialStreamError) return parseApiError(error.cause);
 
   const message: string = (typeof error === 'string' ? error : error?.message) || String(error ?? '');
   const lower = message.toLowerCase();
+  let serialized = '';
+  try {
+    if (error && typeof error === 'object') serialized = JSON.stringify(error).toLowerCase();
+  } catch { /* circular */ }
+  const combined = `${lower} ${serialized}`;
 
   if (error?.name === 'AbortError' || lower.includes('aborterror') || message.includes('Đã hủy')) {
     return 'ABORTED';
@@ -90,50 +198,60 @@ export const parseApiError = (error: any): ApiErrorType => {
 
   const status = getHttpStatus(error, message);
 
-  // 1. Key sai/hết hạn — phải kiểm tra TRƯỚC 400 vì Google trả key sai dưới dạng 400 INVALID_ARGUMENT
-  if (lower.includes('api_key_invalid') || lower.includes('api key not valid') ||
-    lower.includes('api key expired') || lower.includes('invalid api key')) {
+  // Timeout / DEADLINE_EXCEEDED phải xét TRƯỚC quota, vì "deadline_exceeded" chứa chữ "exceeded"
+  if (status === 504 || combined.includes('deadline_exceeded') || combined.includes('deadline exceeded') ||
+    combined.includes('gateway timeout')) {
+    return 'TRANSIENT_SERVER_ERROR';
+  }
+
+  // 1. Key sai/hết hạn — kiểm tra TRƯỚC 400 vì Google trả key sai dưới dạng 400 INVALID_ARGUMENT
+  if (combined.includes('api_key_invalid') || combined.includes('api key not valid') ||
+    combined.includes('api key expired') || combined.includes('api_key_expired') ||
+    combined.includes('invalid api key')) {
     return 'INVALID_API_KEY';
   }
   // 2. 401
-  if (status === 401 || lower.includes('unauthenticated')) return 'INVALID_API_KEY';
-  // 3. 429
-  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota') ||
-    lower.includes('rate limit') || lower.includes('too many requests')) {
-    if (lower.includes('per minute') || lower.includes('rate limit') || lower.includes('too many requests')) {
-      return 'RATE_LIMIT';
-    }
-    return 'QUOTA_EXCEEDED';
+  if (status === 401 || combined.includes('unauthenticated') || combined.includes('unauthorized')) {
+    return 'INVALID_API_KEY';
+  }
+  // 3. 429 / quota / rate limit
+  if (status === 429 || combined.includes('resource_exhausted') || combined.includes('quota') ||
+    combined.includes('rate limit') || combined.includes('too many requests')) {
+    return isPerMinuteRateLimit(error) ? 'RATE_LIMIT' : 'QUOTA_EXCEEDED';
   }
   // 4. 403
-  if (status === 403 || lower.includes('permission_denied')) return 'PERMISSION_DENIED';
+  if (status === 403 || combined.includes('permission_denied') || combined.includes('forbidden')) {
+    return 'PERMISSION_DENIED';
+  }
   // 5. 404
-  if (status === 404 || lower.includes('not_found') || lower.includes('is not found') ||
-    lower.includes('not supported for generatecontent')) {
+  if (status === 404 || combined.includes('not_found') || combined.includes('is not found') ||
+    combined.includes('not supported for generatecontent')) {
     return 'MODEL_NOT_FOUND';
   }
-  // 6. 5xx
-  if (status === 503 || lower.includes('"unavailable"') || lower.includes('status: unavailable') ||
-    lower.includes('overloaded') || lower.includes('high demand') || lower.includes('try again later') ||
-    lower.includes('temporarily unavailable')) {
+  // 6. 503 / quá tải model
+  if (status === 503 || combined.includes('"unavailable"') || combined.includes('status: unavailable') ||
+    combined.includes('overloaded') || combined.includes('high demand') || combined.includes('try again later') ||
+    combined.includes('temporarily unavailable')) {
     return 'MODEL_OVERLOADED';
   }
-  if ((status !== null && status >= 500) || lower.includes('"internal"') || lower.includes('deadline_exceeded') ||
-    lower.includes('deadline exceeded') || lower.includes('bad gateway') || lower.includes('gateway timeout')) {
+  // 7. 5xx khác
+  if ((status !== null && status >= 500) || combined.includes('"internal"') || combined.includes('bad gateway')) {
     return 'TRANSIENT_SERVER_ERROR';
   }
-  // 7. 400
-  if (status === 400 || lower.includes('invalid_argument')) return 'INVALID_ARGUMENT';
-  // 8. Mạng
-  if (lower.includes('failed to fetch') || lower.includes('fetch failed') || lower.includes('networkerror') ||
-    lower.includes('network error') || lower.includes('net::err_') || lower.includes('econnreset') ||
-    lower.includes('etimedout') || lower.includes('load failed')) {
+  // 8. 400
+  if (status === 400 || combined.includes('invalid_argument') || combined.includes('bad request')) {
+    return 'INVALID_ARGUMENT';
+  }
+  // 9. Mạng
+  if (combined.includes('failed to fetch') || combined.includes('fetch failed') || combined.includes('networkerror') ||
+    combined.includes('network error') || combined.includes('net::err_') || combined.includes('econnreset') ||
+    combined.includes('etimedout') || combined.includes('load failed') || combined.includes('econnrefused')) {
     return 'NETWORK_ERROR';
   }
   return 'UNKNOWN';
 };
 
-// Lỗi gắn với MODEL → thử model kế tiếp. Quota free tier tính theo từng model; 403/400 có thể chỉ do một model.
+// Lỗi cho phép chuyển model fallback (NETWORK_ERROR không chuyển model khi mạng cục bộ bị ngắt)
 export const isFallbackableError = (errorType: ApiErrorType): boolean =>
   errorType === 'QUOTA_EXCEEDED' ||
   errorType === 'RATE_LIMIT' ||
@@ -144,7 +262,15 @@ export const isFallbackableError = (errorType: ApiErrorType): boolean =>
   errorType === 'INVALID_ARGUMENT' ||
   errorType === 'TIMEOUT';
 
-// Lỗi gắn với KEY → sau khi đã thử hết model mới đánh dấu key và xoay sang key khác cùng provider
+// Lỗi chỉ do khả dụng của model/server (KHÔNG đánh dấu phạt API key)
+const isModelAvailabilityError = (errorType: ApiErrorType, provider: AiProvider): boolean =>
+  errorType === 'MODEL_OVERLOADED' ||
+  errorType === 'TRANSIENT_SERVER_ERROR' ||
+  errorType === 'MODEL_NOT_FOUND' ||
+  errorType === 'TIMEOUT' ||
+  (provider === 'agent-platform' && errorType === 'PERMISSION_DENIED');
+
+// Lỗi gắn với KEY (quota / rate limit / key lỗi / không có quyền)
 export const isKeyRelatedError = (errorType: ApiErrorType): boolean =>
   errorType === 'INVALID_API_KEY' ||
   errorType === 'QUOTA_EXCEEDED' ||
@@ -153,9 +279,9 @@ export const isKeyRelatedError = (errorType: ApiErrorType): boolean =>
 
 const getFallbackReason = (errorType: ApiErrorType): string => {
   switch (errorType) {
-    case 'QUOTA_EXCEEDED': return 'đã hết lượt sử dụng';
+    case 'QUOTA_EXCEEDED': return 'hết lượt quota';
     case 'RATE_LIMIT': return 'đang bị giới hạn tốc độ';
-    case 'MODEL_NOT_FOUND': return 'không khả dụng';
+    case 'MODEL_NOT_FOUND': return 'không khả dụng với API key này';
     case 'PERMISSION_DENIED': return 'không mở cho API key này';
     case 'INVALID_ARGUMENT': return 'không nhận cấu hình yêu cầu';
     case 'TIMEOUT': return 'phản hồi quá lâu';
@@ -166,55 +292,69 @@ const getFallbackReason = (errorType: ApiErrorType): string => {
 // Hàm tạo thông báo lỗi thân thiện
 export const getFriendlyErrorMessage = (error: any): { type: string; title: string; message: string; suggestions: string[] } => {
   const errorType = parseApiError(error);
+  const stats = apiKeyManager.getKeyStats();
 
   switch (errorType) {
     case 'QUOTA_EXCEEDED':
       return {
         type: 'quota',
-        title: '⚠️ Đã hết quota API',
-        message: 'Đã hết quota hoặc vượt giới hạn sử dụng API (đã thử các model và key dự phòng). Đây là giới hạn từ phía Google, không phải lỗi của ứng dụng.',
+        title: '⚠️ Đã hết quota trên tất cả key và model hiện có',
+        message: stats.total <= 1
+          ? 'API key hiện tại đã hết hạn mức trên tất cả các model miễn phí. Bạn nên thêm 2–5 API key từ các Gmail khác nhau để app tự động xoay vòng không bị ngắt quãng.'
+          : `Tất cả ${stats.total} API key trong kho đều đã hết hạn mức (hoặc đang tạm nghỉ) trên các model miễn phí. Hãy dán thêm API key mới hoặc đợi hồi phục.`,
         suggestions: [
-          '⏰ Đợi vài phút rồi bấm "Thử lại"',
-          '🔑 Thêm API Key khác trong Cài đặt',
-          '📅 Quota miễn phí được Google đặt lại theo ngày',
-          '💳 Bật thanh toán cho dự án Google AI Studio để có thêm quota'
+          '🔑 Bấm "Thêm / Quản lý nhiều API Key" → dán cùng lúc nhiều key từ các Gmail khác nhau (mỗi dòng 1 key) để app tự xoay vòng',
+          '🌐 Tạo thêm API key miễn phí tại aistudio.google.com/api-keys bằng tài khoản Gmail khác',
+          '⏰ Đợi vài phút (nếu hết hạn mức phút RPM) hoặc đến hôm sau khi quota ngày reset (14h–15h giờ VN)',
+          '💾 Bấm "Lưu phiên" ở thanh bên trái để không mất tiến độ sáng kiến đang viết'
         ]
       };
 
     case 'RATE_LIMIT':
       return {
         type: 'rate_limit',
-        title: '🚦 Đang gửi yêu cầu quá nhanh',
-        message: 'Đã vượt giới hạn tốc độ API. Vui lòng đợi rồi thử lại.',
+        title: '🚦 Vượt giới hạn tốc độ gửi yêu cầu (RPM)',
+        message: 'Các API key đang gửi quá nhiều yêu cầu trong 1 phút. Hạn mức tốc độ sẽ tự hồi phục sau khoảng 30–60 giây.',
         suggestions: [
-          '⏳ Đợi 30-60 giây rồi bấm "Thử lại"',
-          '🔄 Không bấm nút nhiều lần liên tiếp'
+          '⏳ Đợi 30–60 giây rồi bấm "Thử lại" để tiếp tục ngay',
+          '🔑 Dán thêm 2–3 API key dự phòng trong Cài đặt để app tự chuyển key khi bị giới hạn tốc độ',
+          '🔄 Không bấm nút gửi nhiều lần liên tiếp'
         ]
       };
 
     case 'MODEL_OVERLOADED':
     case 'TRANSIENT_SERVER_ERROR':
-    case 'MODEL_NOT_FOUND':
       return {
         type: 'model_overloaded',
-        title: '⚠️ Model AI đang quá tải hoặc không khả dụng',
-        message: 'Các model Google Gemini hiện đang quá tải, bảo trì hoặc không khả dụng với key này. Đây là lỗi khả dụng dịch vụ từ Google, không phải lỗi API Key.',
+        title: '⚡ Model AI đang quá tải tạm thời',
+        message: 'Các model Google Gemini hiện đang quá tải tạm thời. Đây là lỗi dịch vụ từ phía Google, không phải lỗi API Key.',
         suggestions: [
-          '🔄 Thử lại sau ít phút',
-          '⚡ Chọn model nhẹ hơn như Gemini 3.5 Flash-Lite trong Cài đặt',
-          '🔑 Giữ nguyên API Key hiện tại; chỉ đổi key nếu có lỗi quota hoặc key không hợp lệ'
+          '🔄 Bấm "Thử lại" sau vài chục giây — nội dung các phần đã hoàn tất vẫn được giữ nguyên',
+          '⚡ Chọn model tốc độ cao như Gemini 4 Hydrogen hoặc Gemini 3.5 Flash-Lite trong Cài đặt',
+          '🔑 Giữ nguyên API Key hiện tại (key của bạn vẫn hoạt động bình thường)'
+        ]
+      };
+
+    case 'MODEL_NOT_FOUND':
+      return {
+        type: 'not_found',
+        title: '🔍 Model không khả dụng',
+        message: 'Model hoặc endpoint không khả dụng với API Key này.',
+        suggestions: [
+          '🔄 App đã tự động thử các model miễn phí dự phòng',
+          '📋 Chọn Gemini 4 Hydrogen hoặc Gemini 3.8 Flash trong Cài đặt'
         ]
       };
 
     case 'INVALID_API_KEY':
       return {
         type: 'auth',
-        title: '🔐 API Key không hợp lệ',
-        message: 'API Key không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra lại trong Cài đặt.',
+        title: '🔐 API Key không hợp lệ hoặc đã hết hạn',
+        message: 'API Key không hợp lệ hoặc đã bị thu hồi. Vui lòng kiểm tra lại trong Cài đặt.',
         suggestions: [
-          '🔑 Kiểm tra lại API Key và dịch vụ AI (Gemini API / Agent Platform API) đã chọn',
-          '🆕 Tạo API Key mới tại Google AI Studio',
-          '📋 Đảm bảo copy đầy đủ API Key (không thừa/thiếu ký tự)'
+          '🔑 Mở Cài đặt API Key → bấm "Kiểm tra tất cả" để lọc bỏ key lỗi',
+          '🆕 Tạo API Key mới tại Google AI Studio (aistudio.google.com/api-keys)',
+          '📋 Đảm bảo copy đầy đủ key (AIzaSy... hoặc AQ...), không thừa ký tự'
         ]
       };
 
@@ -225,7 +365,7 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
         message: 'Google đã nhận API key nhưng dự án/key chưa được cấp quyền gọi dịch vụ hoặc model đã chọn.',
         suggestions: [
           '⚙️ Kiểm tra API đã được bật (Gemini API / Agent Platform API) trong dự án Google Cloud',
-          '💳 Kiểm tra billing và giới hạn (API restrictions, website/IP) của key',
+          '🔑 Kiểm tra API restrictions trên key hoặc thêm key từ tài khoản Gmail khác',
           '🤖 Thử chọn model khác trong Cài đặt'
         ]
       };
@@ -236,8 +376,8 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
         title: '⚙️ Yêu cầu không được model chấp nhận',
         message: 'Model từ chối cấu hình hoặc nội dung yêu cầu (lỗi 400). Có thể tài liệu tham khảo quá dài hoặc model không hỗ trợ tham số.',
         suggestions: [
-          '🤖 Chọn model khác trong Cài đặt',
-          '📝 Giảm độ dài tài liệu tham khảo'
+          '🤖 Chọn model Gemini 4 Hydrogen hoặc Gemini 3.8 Flash trong Cài đặt',
+          '📝 Giảm độ dài tài liệu tham khảo nếu quá lớn'
         ]
       };
 
@@ -259,7 +399,7 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
         title: '⏰ Hết thời gian chờ',
         message: 'AI không gửi thêm dữ liệu trong thời gian dài. Có thể do mạng chậm hoặc model đang quá tải.',
         suggestions: [
-          '🔄 Bấm "Thử lại" - thường sẽ nhanh hơn ở lần sau',
+          '🔄 Bấm "Thử lại" — thường sẽ nhanh hơn ở lần sau',
           '📶 Kiểm tra kết nối mạng',
           '📝 Giảm độ dài tài liệu tham khảo nếu quá lớn'
         ]
@@ -281,8 +421,8 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
         title: '❌ Đã xảy ra lỗi',
         message: (typeof error === 'string' ? error : error?.message) || 'Có lỗi không xác định xảy ra khi gọi AI.',
         suggestions: [
-          '🔄 Bấm "Thử lại"',
-          '🔑 Kiểm tra API Key',
+          '🔄 Bấm "Thử lại" để tiếp tục từ bước hiện tại',
+          '🔑 Kiểm tra kho API Key trong Cài đặt',
           '⏰ Đợi một lúc rồi thử lại'
         ]
       };
@@ -291,7 +431,9 @@ export const getFriendlyErrorMessage = (error: any): { type: string; title: stri
 
 const readStoredProvider = (): AiProvider => {
   try {
-    return localStorage.getItem('google_ai_provider') === 'agent-platform' ? 'agent-platform' : 'gemini';
+    return typeof localStorage !== 'undefined' && localStorage.getItem('google_ai_provider') === 'agent-platform'
+      ? 'agent-platform'
+      : 'gemini';
   } catch {
     return 'gemini';
   }
@@ -301,8 +443,22 @@ let currentApiKey: string | null = null;
 let currentSelectedModel: string | null = null;
 let currentProvider: AiProvider = readStoredProvider();
 
-// Client factory duy nhất được phép khởi tạo SDK
-export const createGoogleAiClient = (apiKey: string, provider: AiProvider) => {
+// Model trả 404 trong phiên hiện tại → tạm bỏ qua để không gọi lại vô ích
+const unavailableModels = new Set<string>();
+// Model báo lỗi 400 liên quan thinkingConfig → gửi lại không kèm thinkingConfig
+const noThinkingModels = new Set<string>();
+
+const modelCacheKey = (model: string, provider: AiProvider) => `${provider}:${model}`;
+
+const isThinkingConfigError = (error: any): boolean => {
+  const msg = String(error?.message || '').toLowerCase();
+  return msg.includes('thinking');
+};
+
+// ============================================================
+// CLIENT FACTORY DUY NHẤT (api.md §III)
+// ============================================================
+export const createGoogleAiClient = (apiKey: string, provider: AiProvider = 'gemini') => {
   if (provider === 'agent-platform') {
     // Cờ định tuyến của Google Gen AI SDK tới aiplatform.googleapis.com ở chế độ API key
     return new GoogleGenAI({ vertexai: true, apiKey });
@@ -315,28 +471,52 @@ export const createGoogleAiClient = (apiKey: string, provider: AiProvider) => {
  * nên đổi key/model/provider không làm mất ngữ cảnh.
  */
 export const initializeGeminiChat = (apiKey: string, selectedModel?: string, provider?: AiProvider) => {
+  const nextProvider = provider ?? readStoredProvider();
+  if (currentApiKey !== apiKey || currentProvider !== nextProvider) {
+    unavailableModels.clear();
+  }
   currentApiKey = apiKey;
-  currentProvider = provider ?? readStoredProvider();
+  currentProvider = nextProvider;
   currentSelectedModel = selectedModel || getDefaultModel(currentProvider);
+};
+
+export const updateApiKey = (apiKey: string, selectedModel?: string, provider?: AiProvider) => {
+  if (provider && provider !== currentProvider) {
+    unavailableModels.clear();
+    currentProvider = provider;
+  }
+  if (apiKey !== currentApiKey) {
+    unavailableModels.clear();
+  }
+  currentApiKey = apiKey;
+  if (selectedModel) currentSelectedModel = selectedModel;
 };
 
 export const getCurrentProvider = () => currentProvider;
 
-// Sắp xếp models với model được chọn đầu tiên, theo sau là chuỗi fallback chuẩn (loại trùng)
+const resolveActiveProvider = (provider?: AiProvider): AiProvider => {
+  if (provider) return provider;
+  const stored = readStoredProvider();
+  return stored || currentProvider || 'gemini';
+};
+
+// Sắp xếp models với model được chọn đầu tiên, theo sau là chuỗi fallback chuẩn (loại trùng & bỏ 404)
 export const getOrderedModels = (selectedModel?: string | null, provider: AiProvider = currentProvider): string[] => {
   const preferredModel = selectedModel || currentSelectedModel;
   const fallbackChain = getFallbackModels(provider);
   const allowed = new Set([...getSelectableModels(provider), ...fallbackChain]);
 
-  if (!preferredModel || !allowed.has(preferredModel)) {
-    return [...fallbackChain];
-  }
-  return [preferredModel, ...fallbackChain.filter((model) => model !== preferredModel)];
+  const ordered = (!preferredModel || !allowed.has(preferredModel))
+    ? [...fallbackChain]
+    : [preferredModel, ...fallbackChain.filter((model) => model !== preferredModel)];
+
+  const available = ordered.filter((model) => !unavailableModels.has(modelCacheKey(model, provider)));
+  return available.length > 0 ? available : ordered;
 };
 
 type TaskType = 'main' | 'auxiliary';
 
-// Tạo cấu hình chuẩn cho từng thế hệ model (Gemini 3.x vs 2.5) và provider (api.md mục VII.7)
+// Tạo cấu hình chuẩn cho từng thế hệ model (Gemini 4.x/3.x vs 2.x) và provider (api.md v5.0)
 const buildGenerationConfig = ({
   model,
   provider,
@@ -352,23 +532,28 @@ const buildGenerationConfig = ({
   enableSearch?: boolean;
   customConfig?: Record<string, any>;
 }) => {
-  const isGemini3 = model.startsWith('gemini-3') || model === 'gemini-flash-latest';
+  const safeDefaults = getModelConfigSafe(model);
+  const isModern = isGemini3Or4(model);
   const isLiteModel = model.includes('lite');
+  const thinkingAllowed = !noThinkingModels.has(modelCacheKey(model, provider));
   const config: Record<string, any> = { ...(customConfig || {}) };
 
   if (systemInstruction && !config.systemInstruction) {
     config.systemInstruction = systemInstruction;
   }
-  if (taskType === 'main' && !config.maxOutputTokens) {
-    config.maxOutputTokens = 65536;
+  if (!config.maxOutputTokens) {
+    config.maxOutputTokens = taskType === 'auxiliary'
+      ? Math.min(safeDefaults.maxOutputTokens || 16384, 16384)
+      : (safeDefaults.maxOutputTokens || 65536);
   }
 
-  if (isGemini3) {
-    // Không gửi temperature, topP, topK, thinkingBudget cho Gemini 3.x
+  if (isModern) {
+    // Gemini 4.x & 3.x: TUYỆT ĐỐI KHÔNG gửi temperature, topP, topK, thinkingBudget
     delete config.temperature;
     delete config.topP;
     delete config.topK;
-    if (provider === 'gemini' && !isLiteModel) {
+    delete config.thinkingBudget;
+    if (thinkingAllowed && provider === 'gemini' && !isLiteModel) {
       config.thinkingConfig = {
         thinkingLevel: taskType === 'auxiliary' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM
       };
@@ -376,14 +561,15 @@ const buildGenerationConfig = ({
       delete config.thinkingConfig;
     }
   } else {
+    // Gemini 2.x (Agent Platform)
     if (config.temperature === undefined) {
-      config.temperature = taskType === 'auxiliary' ? 0.5 : 0.85;
+      config.temperature = safeDefaults.temperature ?? (taskType === 'auxiliary' ? 0.5 : 0.7);
     }
     if (taskType === 'main') {
-      if (config.topK === undefined) config.topK = 64;
-      if (config.topP === undefined) config.topP = 0.92;
-      if (provider === 'gemini' && !config.thinkingConfig && !isLiteModel) {
-        config.thinkingConfig = { thinkingBudget: 2048 };
+      if (config.topK === undefined && safeDefaults.topK !== undefined) config.topK = safeDefaults.topK;
+      if (config.topP === undefined && safeDefaults.topP !== undefined) config.topP = safeDefaults.topP;
+      if (thinkingAllowed && provider === 'gemini' && !config.thinkingConfig && !isLiteModel && safeDefaults.thinkingBudget) {
+        config.thinkingConfig = { thinkingBudget: safeDefaults.thinkingBudget };
       }
     }
   }
@@ -402,44 +588,226 @@ const buildGenerationConfig = ({
 const DEFAULT_IDLE_TIMEOUT = 150_000;
 const DEFAULT_REQUEST_TIMEOUT = 120_000;
 
-/**
- * Xoay API key cùng provider khi lỗi gắn với key (sau khi đã thử hết model). Mỗi key thử tối đa 1 lần.
- */
-const runWithKeyRotation = async <T>(
-  provider: AiProvider,
-  initialKey: string | null | undefined,
-  task: (apiKey: string) => Promise<T>,
-  label: string
-): Promise<T> => {
-  const manager = getKeyManager(provider);
-  let key = initialKey || manager.getActiveKey();
-  if (!key) {
-    throw new Error('Vui lòng cấu hình API Key trước khi sử dụng tính năng này.');
-  }
-  const tried = new Set<string>();
-
-  while (true) {
-    tried.add(key);
-    try {
-      return await task(key);
-    } catch (error) {
-      if (error instanceof PartialStreamError) throw error;
-      const errorType = parseApiError(error);
-      if (!isKeyRelatedError(errorType)) throw error;
-
-      manager.markKeyError(key, errorType);
-      const nextKey = manager.getActiveKey();
-      if (!nextKey || tried.has(nextKey)) throw error;
-
-      console.warn(`🔑 ${label}: key ${maskGoogleAiApiKey(key)} lỗi ${errorType}, chuyển sang key ${maskGoogleAiApiKey(nextKey)}`);
-      emitFallbackNotice('Đang tự động chuyển sang API key dự phòng...');
-      key = nextKey;
-      if (provider === currentProvider) {
-        currentApiKey = nextKey;
-        activeKeyListener?.(nextKey);
-      }
+// Chờ có thể hủy bằng AbortSignal (dùng cho nhịp chờ ngắn khi dính RPM)
+const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> => {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
     }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
+
+// ============================================================
+// SERVER PROXY HELPERS (/api/gemini)
+// ============================================================
+const buildProxyRequestBody = (
+  model: string,
+  contents: any,
+  config: Record<string, any>,
+  stream: boolean
+) => {
+  const normalizedContents = typeof contents === 'string'
+    ? [{ role: 'user', parts: [{ text: contents }] }]
+    : Array.isArray(contents)
+      ? contents
+      : [contents];
+
+  const { systemInstruction, tools, abortSignal: _abortSignal, ...generationConfig } = config || {};
+  void _abortSignal;
+  return {
+    model,
+    contents: normalizedContents,
+    ...(systemInstruction ? { systemInstruction } : {}),
+    ...(Array.isArray(tools) && tools.length > 0 ? { tools } : {}),
+    generationConfig,
+    stream,
+  };
+};
+
+// Trích xuất text từ 1 JSON candidate của Gemini REST API (bỏ qua thought summary)
+const extractTextFromRestPayload = (data: any): string => {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p: any) => p && typeof p.text === 'string' && !p.thought)
+    .map((p: any) => p.text)
+    .join('');
+};
+
+const callServerProxyGenerateContent = async ({
+  model,
+  contents,
+  config,
+  signal,
+}: {
+  model: string;
+  contents: any;
+  config: Record<string, any>;
+  signal?: AbortSignal;
+}): Promise<{ text: string; modelVersion: string }> => {
+  const res = await fetch('/api/gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(buildProxyRequestBody(model, contents, config, false)),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err: any = new Error(errText || `Server proxy got status: ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
+
+  const data = await res.json();
+  return {
+    text: extractTextFromRestPayload(data),
+    modelVersion: data?.modelVersion || model,
+  };
+};
+
+const callServerProxyStream = async ({
+  model,
+  prompt,
+  config,
+  onText,
+  options,
+}: {
+  model: string;
+  prompt: string;
+  config: Record<string, any>;
+  onText: (text: string) => void;
+  options: StreamOptions;
+}): Promise<{ text: string; finishReason?: string }> => {
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_IDLE_TIMEOUT;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let rejectIdle: (reason: unknown) => void = () => { };
+  const idlePromise = new Promise<never>((_, reject) => { rejectIdle = reject; });
+  const armIdleTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      rejectIdle(new Error(`${TIMEOUT_MESSAGE} (Không nhận được dữ liệu mới sau ${Math.round(timeoutMs / 1000)} giây)`));
+      controller.abort();
+    }, timeoutMs);
+  };
+  const abortPromise = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(createAbortError()), { once: true });
+  });
+  abortPromise.catch(() => { /* tránh unhandled rejection */ });
+
+  armIdleTimer();
+  try {
+    const run = (async () => {
+      const res = await fetch('/api/gemini', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildProxyRequestBody(model, prompt, config, true)),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err: any = new Error(errText || `Server proxy got status: ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+
+      if (!res.body) {
+        throw new Error('Server proxy không trả về luồng dữ liệu.');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let text = '';
+      let finishReason: string | undefined;
+
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') return;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const chunkText = extractTextFromRestPayload(parsed);
+          if (chunkText) {
+            text += chunkText;
+            onText(chunkText);
+          }
+          const reason = parsed?.candidates?.[0]?.finishReason;
+          if (reason) finishReason = String(reason);
+        } catch {
+          // Bỏ qua frame SSE không đầy đủ
+        }
+      };
+
+      try {
+        while (true) {
+          const readResult = await reader.read();
+          if (controller.signal.aborted) throw createAbortError();
+          if (readResult.done) break;
+          armIdleTimer();
+
+          buffer += decoder.decode(readResult.value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || '';
+          for (const rawLine of lines) {
+            processLine(rawLine);
+          }
+        }
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+
+      if (text && !finishReason) {
+        throw new Error('Kết nối bị ngắt trước khi AI viết xong (không nhận được tín hiệu kết thúc).');
+      }
+      return { text, finishReason };
+    })();
+
+    return await Promise.race([run, idlePromise, abortPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+};
+
+// Helper lấy danh sách key ứng viên cho 1 model (tôn trọng provider và allowKeyRotation)
+const resolveCandidateKeys = (
+  model: string,
+  preferredKey: string | null | undefined,
+  provider: AiProvider,
+  allowKeyRotation: boolean
+): string[] => {
+  if (!allowKeyRotation) {
+    return preferredKey ? [preferredKey] : [];
+  }
+  const manager = getKeyManager(provider);
+  const poolKeys = manager.getAvailableKeysForModel(model, preferredKey || undefined);
+  if (poolKeys.length > 0) return poolKeys;
+  // Nếu tất cả key trong pool đang cooldown trên model này nhưng có key chưa từng đăng ký vào pool
+  if (preferredKey && !manager.getAllKeys().some(k => k.key === preferredKey)) {
+    return [preferredKey];
+  }
+  return [];
 };
 
 export interface StreamOptions {
@@ -484,6 +852,7 @@ const streamOnce = async (
   const abortPromise = new Promise<never>((_, reject) => {
     controller.signal.addEventListener('abort', () => reject(createAbortError()), { once: true });
   });
+  abortPromise.catch(() => { /* tránh unhandled rejection */ });
 
   armIdleTimer();
   try {
@@ -525,63 +894,10 @@ const streamOnce = async (
   }
 };
 
-// Thử lần lượt các model với MỘT key
-const streamWithFallback = async (
-  apiKey: string,
-  provider: AiProvider,
-  prompt: string,
-  onChunk: (text: string) => void,
-  options: StreamOptions
-): Promise<StreamResult> => {
-  const modelsToTry = getOrderedModels(currentSelectedModel, provider);
-  const ai = createGoogleAiClient(apiKey, provider);
-  let lastError: unknown = null;
-
-  console.log(`🚀 Sẽ thử ${modelsToTry.length} model theo thứ tự: ${modelsToTry.join(' → ')}`);
-
-  try {
-    for (let i = 0; i < modelsToTry.length; i++) {
-      const model = modelsToTry[i];
-      if (options.signal?.aborted) throw createAbortError();
-
-      let emitted = '';
-      try {
-        console.log(`🤖 Đang thử model: ${model}`);
-        const result = await streamOnce(ai, model, provider, prompt, (text) => {
-          emitted += text;
-          onChunk(text);
-        }, options);
-        console.log(`✅ Thành công với model ${model}`);
-        return { ...result, model };
-      } catch (error: any) {
-        if (options.signal?.aborted) throw createAbortError();
-        if (emitted) {
-          // Đã nhận một phần nội dung → không chuyển model để tránh viết lại/nhân đôi
-          console.warn(`⚠️ Model ${model} lỗi sau khi đã trả một phần nội dung; không tự fallback.`);
-          throw new PartialStreamError(emitted, error);
-        }
-
-        lastError = error;
-        const errorType = parseApiError(error);
-        console.warn(`⚠️ Model ${model} lỗi ${errorType}:`, error?.message || error);
-        if (!isFallbackableError(errorType)) throw error;
-
-        const nextModel = modelsToTry[i + 1];
-        if (nextModel) {
-          emitFallbackNotice(`Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} ${getFallbackReason(errorType)})...`);
-        }
-      }
-    }
-    throw lastError || new Error('Tất cả model đều thất bại. Vui lòng thử lại sau.');
-  } finally {
-    // 'done': xoá thông báo ngay khi lần gọi kết thúc, kể cả khi lỗi
-    emitFallbackNotice(null);
-  }
-};
-
 /**
- * Sinh nội dung dạng stream: fallback model → xoay key cùng provider.
- * Prompt phải tự chứa đủ ngữ cảnh (không dùng lịch sử chat).
+ * Sinh nội dung dạng stream với cơ chế chống ngắt quãng 2 tầng (Multi-Key × Multi-Model)
+ * + Server Proxy /api/gemini + chờ ngắn tự động khi dính RPM <= 35s.
+ * Prompt tự chứa đủ ngữ cảnh (không dùng lịch sử chat).
  */
 export const streamGenerate = async (
   prompt: string,
@@ -590,19 +906,193 @@ export const streamGenerate = async (
 ): Promise<StreamResult> => {
   if (options.signal?.aborted) throw createAbortError();
   const provider = currentProvider;
-  return runWithKeyRotation(
-    provider,
-    currentApiKey,
-    (key) => streamWithFallback(key, provider, prompt, onChunk, {
-      taskType: 'main',
-      systemInstruction: SYSTEM_INSTRUCTION,
-      ...options,
-      useSearch: !!options.useSearch && provider === 'gemini'
-    }),
-    'streamGenerate'
-  );
+
+  if (provider === 'gemini' && !serverProxyStatus.checked) {
+    await checkServerProxyAvailable();
+  }
+
+  const manager = getKeyManager(provider);
+  const initialKey = currentApiKey || manager.getActiveKey();
+  if (!initialKey && !(provider === 'gemini' && serverProxyStatus.available)) {
+    throw new Error('Vui lòng cấu hình API Key trước khi sử dụng tính năng này.');
+  }
+
+  const resolvedOptions: StreamOptions = {
+    taskType: 'main',
+    systemInstruction: SYSTEM_INSTRUCTION,
+    ...options,
+    useSearch: !!options.useSearch && provider === 'gemini',
+  };
+
+  const executePass = async (): Promise<StreamResult> => {
+    const modelsToTry = getOrderedModels(currentSelectedModel, provider);
+    let lastError: unknown = null;
+    let activePreferredKey = currentApiKey || manager.getActiveKey(modelsToTry[0]) || '';
+
+    console.log(`🚀 [streamGenerate] Thử ${modelsToTry.length} model: ${modelsToTry.join(' → ')}`);
+
+    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+      const model = modelsToTry[mIdx];
+      if (options.signal?.aborted) throw createAbortError();
+
+      const keysForModel = resolveCandidateKeys(model, activePreferredKey, provider, true);
+      let modelFailedByAvailability = false;
+
+      // Tầng 1: Thử lần lượt tất cả các API key khả dụng trên CÙNG model này
+      for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
+        const keyToUse = keysForModel[kIdx];
+        let retriedWithoutThinking = false;
+
+        while (true) {
+          if (options.signal?.aborted) throw createAbortError();
+          let emitted = '';
+
+          try {
+            console.log(`🤖 [streamGenerate] Model ${model} | Key [${kIdx + 1}/${keysForModel.length}] (${maskGoogleAiApiKey(keyToUse)})`);
+            const ai = createGoogleAiClient(keyToUse, provider);
+            const result = await streamOnce(ai, model, provider, prompt, (text) => {
+              emitted += text;
+              onChunk(text);
+            }, resolvedOptions);
+
+            if (keyToUse !== currentApiKey && provider === currentProvider) {
+              currentApiKey = keyToUse;
+              emitKeyChanged(keyToUse);
+            }
+            console.log(`✅ [streamGenerate] Thành công với model ${model}`);
+            emitFallbackNotice(null);
+            return { ...result, model };
+          } catch (error: any) {
+            if (options.signal?.aborted) throw createAbortError();
+            if (emitted) {
+              console.warn(`⚠️ [streamGenerate] Model ${model} lỗi sau khi đã trả một phần nội dung; không tự fallback.`);
+              throw new PartialStreamError(emitted, error);
+            }
+
+            lastError = error;
+            const errorType = parseApiError(error);
+            console.warn(`⚠️ [streamGenerate] ${model} (${maskGoogleAiApiKey(keyToUse)}) lỗi ${errorType}:`, error?.message || error);
+
+            const cacheK = modelCacheKey(model, provider);
+            // 400 thinkingConfig → gửi lại đúng (key, model) không kèm thinkingConfig
+            if (errorType === 'INVALID_ARGUMENT' && isThinkingConfigError(error) && !retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
+              noThinkingModels.add(cacheK);
+              retriedWithoutThinking = true;
+              continue;
+            }
+
+            // Lỗi do model/server (503/500/502/504/404/timeout hoặc 403 Agent Platform) → KHÔNG phạt key, chuyển model
+            if (isModelAvailabilityError(errorType, provider)) {
+              if (errorType === 'MODEL_NOT_FOUND') unavailableModels.add(cacheK);
+              modelFailedByAvailability = true;
+              break;
+            }
+
+            // Lỗi quota / rate limit / key sai / quyền → đánh dấu cặp (key, model) và xoay key kế tiếp
+            if (isKeyRelatedError(errorType)) {
+              if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
+                manager.markKeyModelQuotaError(keyToUse, model, errorType, {
+                  isPerMinute: isPerMinuteRateLimit(error),
+                  retryDelaySec: extractRetryDelaySeconds(error),
+                });
+              } else {
+                manager.markKeyError(keyToUse, errorType, model);
+              }
+
+              const nextKey = keysForModel[kIdx + 1];
+              if (nextKey) {
+                activePreferredKey = nextKey;
+                emitFallbackNotice(
+                  `🔑 Key hiện tại hết lượt ${model} — tự động xoay sang key dự phòng (${kIdx + 2}/${keysForModel.length})...`
+                );
+              }
+              break; // Chuyển sang key tiếp theo trong keysForModel
+            }
+
+            // Lỗi cứng (NETWORK_ERROR, ABORTED, 400 payload xấu...)
+            throw error;
+          }
+        }
+
+        if (modelFailedByAvailability) break;
+      }
+
+      // Tầng 1b: Dự phòng qua Server Proxy ngầm /api/gemini nếu đã cấu hình trên Vercel
+      if (!modelFailedByAvailability && provider === 'gemini' && serverProxyStatus.available) {
+        let proxyEmitted = '';
+        try {
+          emitFallbackNotice(`🛡️ Đang kết nối kho key dự phòng bảo mật trên máy chủ (${model})...`);
+          const proxyConfig = buildGenerationConfig({
+            model,
+            provider,
+            taskType: resolvedOptions.taskType ?? 'main',
+            systemInstruction: resolvedOptions.systemInstruction,
+            enableSearch: resolvedOptions.useSearch,
+          });
+          const result = await callServerProxyStream({
+            model,
+            prompt,
+            config: proxyConfig,
+            onText: (text) => {
+              proxyEmitted += text;
+              onChunk(text);
+            },
+            options: resolvedOptions,
+          });
+          console.log(`✅ [streamGenerate] Hoàn tất qua Server Proxy với ${model}`);
+          emitFallbackNotice(null);
+          return { ...result, model };
+        } catch (proxyError: any) {
+          if (options.signal?.aborted) throw createAbortError();
+          if (proxyEmitted) {
+            throw new PartialStreamError(proxyEmitted, proxyError);
+          }
+          lastError = proxyError;
+          console.warn(`⚠️ [streamGenerate] Server Proxy (${model}) lỗi:`, proxyError?.message || proxyError);
+          if (parseApiError(proxyError) === 'MODEL_NOT_FOUND') {
+            unavailableModels.add(modelCacheKey(model, provider));
+          }
+        }
+      }
+
+      // Tầng 2: Hết key trên model này (hoặc model bận) → chuyển sang model Free Tier kế tiếp (hạn mức riêng!)
+      const nextModel = modelsToTry[mIdx + 1];
+      if (nextModel) {
+        const reason = lastError ? getFallbackReason(parseApiError(lastError)) : 'đang tạm nghỉ';
+        console.log(`⏭️ [streamGenerate] Tự động chuyển từ ${model} sang ${nextModel} (${reason})...`);
+        emitFallbackNotice(`🔄 Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} ${reason})...`);
+      }
+    }
+
+    throw lastError || new Error('Tất cả API key và model miễn phí đều đã hết hạn mức. Vui lòng thêm API key mới hoặc thử lại sau.');
+  };
+
+  try {
+    return await executePass();
+  } catch (firstError: any) {
+    if (options.signal?.aborted || firstError instanceof PartialStreamError) {
+      throw firstError;
+    }
+
+    // Nhịp chờ thông minh 1 lần nếu chỉ dính giới hạn RPM ngắn (<= 35 giây)
+    const errType = parseApiError(firstError);
+    if (provider === 'gemini' && (errType === 'RATE_LIMIT' || errType === 'QUOTA_EXCEEDED')) {
+      const soonestMs = apiKeyManager.getSoonestCooldownMs(getOrderedModels(currentSelectedModel, provider)[0] || FALLBACK_MODELS[0]);
+      if (soonestMs !== null && soonestMs > 0 && soonestMs <= 35_000) {
+        const waitSec = Math.ceil(soonestMs / 1000);
+        emitFallbackNotice(`⏳ Hạn mức tốc độ (RPM) sẽ hồi phục sau ${waitSec}s — đang tự động chờ để tiếp tục...`);
+        await sleepWithAbort(soonestMs + 1000, options.signal);
+        return await executePass();
+      }
+    }
+
+    throw firstError;
+  } finally {
+    emitFallbackNotice(null);
+  }
 };
 
+// Helper gọi generateContent đơn lẻ có đầy đủ xoay key + fallback model 2 tầng + server proxy (api.md v5.0)
 const generateContentWithModelFallback = async ({
   apiKey,
   selectedModel,
@@ -610,7 +1100,10 @@ const generateContentWithModelFallback = async ({
   contents,
   config,
   taskType = 'auxiliary',
-  logLabel = 'generateContent'
+  logLabel = 'generateContent',
+  onFallback,
+  allowKeyRotation = true,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT,
 }: {
   apiKey: string;
   selectedModel?: string;
@@ -619,88 +1112,225 @@ const generateContentWithModelFallback = async ({
   config?: Record<string, any>;
   taskType?: TaskType;
   logLabel?: string;
+  onFallback?: FallbackNoticeCallback;
+  allowKeyRotation?: boolean;
+  timeoutMs?: number;
 }) => {
-  return runWithKeyRotation(provider, apiKey, async (key) => {
-    const ai = createGoogleAiClient(key, provider);
+  if (provider === 'gemini' && allowKeyRotation && !serverProxyStatus.checked) {
+    await checkServerProxyAvailable();
+  }
+
+  const manager = getKeyManager(provider);
+  const hasAnyKey = Boolean(apiKey || currentApiKey || (allowKeyRotation && manager.getActiveKey()));
+  if (!hasAnyKey && !(provider === 'gemini' && allowKeyRotation && serverProxyStatus.available)) {
+    throw new Error('Vui lòng cấu hình API Key trước khi sử dụng tính năng này.');
+  }
+
+  const executePass = async (): Promise<any> => {
     const modelsToTry = getOrderedModels(selectedModel, provider);
     let lastError: unknown = null;
+    let activePreferredKey = apiKey || currentApiKey || (allowKeyRotation ? manager.getActiveKey(modelsToTry[0]) : '') || '';
 
-    console.log(`🚀 ${logLabel}: sẽ thử ${modelsToTry.length} model: ${modelsToTry.join(' → ')}`);
+    console.log(`🚀 [${logLabel}] Thử ${modelsToTry.length} model: ${modelsToTry.join(' → ')}`);
 
-    try {
-      for (let i = 0; i < modelsToTry.length; i++) {
-        const model = modelsToTry[i];
+    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
+      const model = modelsToTry[mIdx];
+      const keysForModel = resolveCandidateKeys(model, activePreferredKey, provider, allowKeyRotation);
+      let modelFailedByAvailability = false;
+
+      // Tầng 1: Thử lần lượt tất cả các API key khả dụng cho model này
+      for (let kIdx = 0; kIdx < keysForModel.length; kIdx++) {
+        const keyToUse = keysForModel[kIdx];
+        let retriedWithoutThinking = false;
+
+        while (true) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            console.log(`🤖 [${logLabel}] Model ${model} | Key [${kIdx + 1}/${keysForModel.length}] (${maskGoogleAiApiKey(keyToUse)})`);
+            const ai = createGoogleAiClient(keyToUse, provider);
+            const mergedConfig = buildGenerationConfig({ model, provider, taskType, customConfig: config });
+            mergedConfig.abortSignal = controller.signal;
+            const response = await ai.models.generateContent({ model, contents, config: mergedConfig });
+
+            if (allowKeyRotation && keyToUse !== currentApiKey && provider === currentProvider) {
+              currentApiKey = keyToUse;
+              emitKeyChanged(keyToUse);
+            }
+            console.log(`✅ [${logLabel}] Thành công với ${model}`);
+            emitFallbackNotice(null, onFallback);
+            return response;
+          } catch (error: any) {
+            const normalizedError = controller.signal.aborted
+              ? new Error(`${TIMEOUT_MESSAGE} (model ${model})`)
+              : error;
+            lastError = normalizedError;
+            const errorType = parseApiError(normalizedError);
+            console.warn(`⚠️ [${logLabel}] ${model} (${maskGoogleAiApiKey(keyToUse)}) lỗi ${errorType}:`, normalizedError?.message || normalizedError);
+
+            const cacheK = modelCacheKey(model, provider);
+            // 400 thinkingConfig → thử lại đúng (key, model) không kèm thinkingConfig
+            if (errorType === 'INVALID_ARGUMENT' && isThinkingConfigError(normalizedError) && !retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
+              noThinkingModels.add(cacheK);
+              retriedWithoutThinking = true;
+              continue;
+            }
+
+            // Lỗi do model/server → KHÔNG đánh dấu key, chuyển model tiếp theo
+            if (isModelAvailabilityError(errorType, provider)) {
+              if (errorType === 'MODEL_NOT_FOUND') unavailableModels.add(cacheK);
+              modelFailedByAvailability = true;
+              break;
+            }
+
+            // Lỗi quota / rate limit / key sai / quyền (khi cho phép xoay key)
+            if (allowKeyRotation && isKeyRelatedError(errorType)) {
+              if (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT') {
+                manager.markKeyModelQuotaError(keyToUse, model, errorType, {
+                  isPerMinute: isPerMinuteRateLimit(normalizedError),
+                  retryDelaySec: extractRetryDelaySeconds(normalizedError),
+                });
+              } else {
+                manager.markKeyError(keyToUse, errorType, model);
+              }
+
+              const nextKey = keysForModel[kIdx + 1];
+              if (nextKey) {
+                activePreferredKey = nextKey;
+                emitFallbackNotice(
+                  `🔑 Key hiện tại hết lượt ${model} — tự động xoay sang key dự phòng (${kIdx + 2}/${keysForModel.length})...`,
+                  onFallback
+                );
+              }
+              break; // Chuyển sang key tiếp theo trong keysForModel
+            }
+
+            // Lỗi cứng (hoặc allowKeyRotation = false khi testApiKey gặp 401/403/429)
+            emitFallbackNotice(null, onFallback);
+            throw normalizedError;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        if (modelFailedByAvailability) break;
+      }
+
+      // Tầng 1b: Dự phòng qua Server Proxy ngầm /api/gemini nếu đã cấu hình trên Vercel
+      if (!modelFailedByAvailability && provider === 'gemini' && allowKeyRotation && serverProxyStatus.available) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
+          emitFallbackNotice(`🛡️ Đang sử dụng kho key dự phòng bảo mật trên máy chủ (${model})...`, onFallback);
           const mergedConfig = buildGenerationConfig({ model, provider, taskType, customConfig: config });
-          mergedConfig.abortSignal = controller.signal;
-          const response = await ai.models.generateContent({ model, contents, config: mergedConfig });
-          console.log(`✅ ${logLabel}: thành công với model ${model}`);
-          return response;
-        } catch (error: any) {
+          const proxyResp = await callServerProxyGenerateContent({
+            model,
+            contents,
+            config: mergedConfig,
+            signal: controller.signal,
+          });
+          console.log(`✅ [${logLabel}] Thành công qua Server Proxy với ${model}`);
+          emitFallbackNotice(null, onFallback);
+          return proxyResp;
+        } catch (proxyError: any) {
           const normalizedError = controller.signal.aborted
             ? new Error(`${TIMEOUT_MESSAGE} (model ${model})`)
-            : error;
+            : proxyError;
           lastError = normalizedError;
-          const errorType = parseApiError(normalizedError);
-          console.warn(`⚠️ ${logLabel}: model ${model} lỗi ${errorType}`, normalizedError?.message || normalizedError);
-          if (!isFallbackableError(errorType)) throw normalizedError;
-
-          const nextModel = modelsToTry[i + 1];
-          if (nextModel) {
-            emitFallbackNotice(`Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} ${getFallbackReason(errorType)})...`);
+          console.warn(`⚠️ [${logLabel}] Server Proxy (${model}) lỗi:`, normalizedError?.message || normalizedError);
+          if (parseApiError(normalizedError) === 'MODEL_NOT_FOUND') {
+            unavailableModels.add(modelCacheKey(model, provider));
           }
         } finally {
           clearTimeout(timer);
         }
       }
-      throw lastError || new Error('Tất cả model đều thất bại. Vui lòng thử lại sau.');
-    } finally {
-      emitFallbackNotice(null);
+
+      // Tầng 2: Chuyển sang model miễn phí kế tiếp
+      const nextModel = modelsToTry[mIdx + 1];
+      if (nextModel) {
+        const reason = lastError ? getFallbackReason(parseApiError(lastError)) : 'đang tạm nghỉ';
+        emitFallbackNotice(
+          `🔄 Đang tự động chuyển từ ${model} sang ${nextModel} (do ${model} ${reason})...`,
+          onFallback
+        );
+      }
     }
-  }, logLabel);
+
+    throw lastError || new Error('Tất cả API key và model Gemini đều tạm hết hạn mức. Vui lòng thêm API key mới hoặc thử lại sau.');
+  };
+
+  try {
+    return await executePass();
+  } catch (firstError: any) {
+    const errType = parseApiError(firstError);
+    if (provider === 'gemini' && allowKeyRotation && (errType === 'RATE_LIMIT' || errType === 'QUOTA_EXCEEDED')) {
+      const soonestMs = apiKeyManager.getSoonestCooldownMs(selectedModel || FALLBACK_MODELS[0]);
+      if (soonestMs !== null && soonestMs > 0 && soonestMs <= 35_000) {
+        const waitSec = Math.ceil(soonestMs / 1000);
+        emitFallbackNotice(`⏳ Đang chờ ${waitSec}s để giới hạn tốc độ (RPM) hồi phục rồi tự động thử lại...`, onFallback);
+        await sleepWithAbort(soonestMs + 1000);
+        return await executePass();
+      }
+    }
+    throw firstError;
+  } finally {
+    emitFallbackNotice(null, onFallback);
+  }
 };
 
 /**
- * Kiểm tra key: gửi request rất nhỏ lần lượt qua chuỗi model, trả về model đầu tiên gọi được.
- * Dừng ngay khi key sai hoặc lỗi mạng (1 request, không đốt quota).
+ * Gọi thử một yêu cầu rất ngắn để biết ĐÚNG 1 API key cụ thể có hoạt động không.
+ * Cố tình tắt xoay key (allowKeyRotation: false) và tắt Server Proxy để kiểm tra chính xác key được chọn.
  */
+export const testApiKey = async (
+  apiKey: string,
+  provider: AiProvider = 'gemini',
+  selectedModel?: string
+): Promise<{ ok: boolean; title: string; message: string; model?: string; errorType?: ApiErrorType }> => {
+  try {
+    const response: any = await generateContentWithModelFallback({
+      apiKey,
+      selectedModel,
+      provider,
+      contents: 'Chỉ trả lời đúng một từ: OK',
+      config: { maxOutputTokens: 64 },
+      taskType: 'auxiliary',
+      logLabel: 'testApiKey',
+      allowKeyRotation: false,
+      timeoutMs: 30_000,
+    });
+    const model = response?.modelVersion || selectedModel;
+    return {
+      ok: true,
+      title: '✅ API key hoạt động',
+      message: `Kết nối thành công${model ? ` (model: ${model})` : ''}.`,
+      model,
+    };
+  } catch (error: any) {
+    const info = getFriendlyErrorMessage(error);
+    return {
+      ok: false,
+      title: info.title,
+      message: info.message,
+      errorType: parseApiError(error),
+    };
+  }
+};
+
+// Giữ tương thích ngược cho validateApiKey
 export const validateApiKey = async (
   apiKey: string,
   provider: AiProvider,
   preferredModel?: string
 ): Promise<{ ok: boolean; workingModel?: string; errorType?: ApiErrorType; message: string }> => {
-  const ai = createGoogleAiClient(apiKey, provider);
-  const modelsToTry = getOrderedModels(preferredModel, provider);
-  let lastError: unknown = null;
-
-  for (const model of modelsToTry) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
-    try {
-      const config = buildGenerationConfig({
-        model,
-        provider,
-        taskType: 'auxiliary',
-        customConfig: { maxOutputTokens: 64 }
-      });
-      config.abortSignal = controller.signal;
-      await ai.models.generateContent({ model, contents: 'Trả lời đúng một từ: OK', config });
-      return { ok: true, workingModel: model, message: `Key hoạt động với model ${model}.` };
-    } catch (error: any) {
-      lastError = controller.signal.aborted ? new Error(TIMEOUT_MESSAGE) : error;
-      const errorType = parseApiError(lastError);
-      if (errorType === 'INVALID_API_KEY' || errorType === 'NETWORK_ERROR') {
-        return { ok: false, errorType, message: getFriendlyErrorMessage(lastError).message };
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  const errorType = parseApiError(lastError);
-  return { ok: false, errorType, message: getFriendlyErrorMessage(lastError).message };
+  const result = await testApiKey(apiKey, provider, preferredModel);
+  return {
+    ok: result.ok,
+    workingModel: result.model,
+    errorType: result.errorType,
+    message: result.message,
+  };
 };
 
 const stripJsonFence = (text: string): string => {
@@ -724,7 +1354,7 @@ export const analyzeDocumentForSKKN = async (
   documentContent: string,
   documentType: 'reference' | 'template',
   selectedModel?: string,
-  provider: AiProvider = currentProvider
+  provider?: AiProvider
 ): Promise<string> => {
   const isTruncated = documentContent.length > DOCUMENT_ANALYSIS_CHAR_LIMIT;
   const truncatedContent = documentContent.substring(0, DOCUMENT_ANALYSIS_CHAR_LIMIT);
@@ -791,7 +1421,7 @@ Hãy phân tích và trả về kết quả theo format sau:
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
-      provider,
+      provider: resolveActiveProvider(provider),
       contents: prompt,
       taskType: 'auxiliary',
       logLabel: 'analyzeDocumentForSKKN'
@@ -818,7 +1448,7 @@ export const extractSKKNStructure = async (
   apiKey: string,
   templateContent: string,
   selectedModel?: string,
-  provider: AiProvider = currentProvider
+  provider?: AiProvider
 ): Promise<SKKNSection[]> => {
   if (templateContent.length > TEMPLATE_STRUCTURE_CHAR_LIMIT) {
     console.warn(`⚠️ Mẫu SKKN dài ${templateContent.length} ký tự, chỉ phân tích ${TEMPLATE_STRUCTURE_CHAR_LIMIT} ký tự đầu`);
@@ -856,7 +1486,7 @@ QUY TẮC QUAN TRỌNG:
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
-      provider,
+      provider: resolveActiveProvider(provider),
       contents: prompt,
       config: { responseMimeType: 'application/json' },
       taskType: 'auxiliary',
@@ -888,7 +1518,7 @@ export const analyzeTitleSKKN = async (
   subject?: string,
   level?: string,
   selectedModel?: string,
-  provider: AiProvider = currentProvider
+  provider?: AiProvider
 ): Promise<TitleAnalysisResult> => {
   const prompt = `Bạn là chuyên gia góp ý tên đề tài Sáng kiến kinh nghiệm (SKKN).
 
@@ -956,7 +1586,7 @@ TRẢ VỀ JSON thuần theo cấu trúc:
     const response = await generateContentWithModelFallback({
       apiKey,
       selectedModel,
-      provider,
+      provider: resolveActiveProvider(provider),
       contents: prompt,
       config: { responseMimeType: 'application/json' },
       taskType: 'auxiliary',

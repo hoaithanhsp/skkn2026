@@ -1,97 +1,210 @@
+// ============================================================
+// PROVIDER & MODEL CONFIGURATION (theo api.md v5.0 — 24/11/2026)
+// ============================================================
 
 export type AiProvider = 'gemini' | 'agent-platform';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const DEFAULT_AGENT_PLATFORM_MODEL = 'gemini-3.6-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const MODEL_NAME = DEFAULT_GEMINI_MODEL;
+export const DEFAULT_AGENT_PLATFORM_MODEL = 'gemini-3-flash-preview';
 
-export const GEMINI_MODEL_STORAGE_KEY = 'gemini_model_id_v38';
-export const LEGACY_GEMINI_MODEL_STORAGE_KEY = 'GEMINI_MODEL_ID';
-
-// Chuỗi fallback Gemini API (api.md, cập nhật 24/10/2026):
-// - Bỏ gemini-3.7-flash và gemini-3.5-flash vì đã deprecated (Google tự chuyển sang model kế nhiệm).
-// - gemini-flash-latest là mắt xích dự phòng khi các ID cụ thể bị ngừng; dòng 2.5 chỉ để cuối chuỗi.
-export const GEMINI_FALLBACK_MODELS = [
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.6-flash',
-    'gemini-3.1-flash-lite',
-    'gemini-flash-latest',
-    'gemini-2.5-flash'
+export const GEMINI_MODEL_STORAGE_KEY = 'gemini_model_id_v4';
+export const LEGACY_GEMINI_MODEL_STORAGE_KEY = 'gemini_model_id_v38';
+export const LEGACY_GEMINI_MODEL_STORAGE_KEYS: readonly string[] = [
+    'gemini_model_id_v38',
+    'GEMINI_MODEL_ID',
+    'selected_model',
 ];
 
-// Danh sách model người dùng được chọn trong Cài đặt (tách khỏi chuỗi fallback)
-export const GEMINI_MODELS = [
+// Chuỗi fallback Gemini API — chỉ gồm 6 model MIỄN PHÍ (Free Tier) đang hoạt động,
+// KHÔNG chứa model đã khai bỏ/deprecated hoặc auto-route trùng lặp (api.md v5.0)
+export const FALLBACK_MODELS: string[] = [
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-3-flash-preview',
 ];
 
-export const AGENT_PLATFORM_FALLBACK_MODELS = [
-    'gemini-3.6-flash',
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite'
-];
+export const GEMINI_FALLBACK_MODELS: string[] = FALLBACK_MODELS;
+export const GEMINI_MODELS: string[] = FALLBACK_MODELS;
 
-export const AGENT_PLATFORM_MODELS = [
-    'gemini-3.6-flash',
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
+// Agent Platform API (Express Mode) — model list & fallback chính thức (11/2026)
+export const AGENT_PLATFORM_MODELS: readonly string[] = [
+    'gemini-3-flash-preview',
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
-    'gemini-2.5-pro'
-];
+    'gemini-2.5-pro',
+    'gemini-3.1-pro-preview',
+] as const;
+
+export const AGENT_PLATFORM_FALLBACK_MODELS: readonly string[] = [
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+] as const;
 
 export const getSelectableModels = (provider: AiProvider): string[] =>
-    provider === 'agent-platform' ? AGENT_PLATFORM_MODELS : GEMINI_MODELS;
+    provider === 'agent-platform' ? [...AGENT_PLATFORM_MODELS] : [...GEMINI_MODELS];
 
 export const getFallbackModels = (provider: AiProvider): string[] =>
-    provider === 'agent-platform' ? AGENT_PLATFORM_FALLBACK_MODELS : GEMINI_FALLBACK_MODELS;
+    provider === 'agent-platform' ? [...AGENT_PLATFORM_FALLBACK_MODELS] : [...FALLBACK_MODELS];
 
 export const getDefaultModel = (provider: AiProvider): string =>
     provider === 'agent-platform' ? DEFAULT_AGENT_PLATFORM_MODEL : DEFAULT_GEMINI_MODEL;
 
 // Thông tin hiển thị cho các model AI
-export const MODEL_INFO: Record<string, { name: string; description: string; isDefault?: boolean }> = {
+export const MODEL_INFO: Record<string, {
+    name: string;
+    description: string;
+    isDefault?: boolean;
+    isFree?: boolean;
+    badge?: string;
+    provider?: AiProvider | 'both';
+}> = {
+    // ---- Gemini API Free Tier models (active 11/2026) ----
+    'gemini-4-hydrogen': {
+        name: 'Gemini 4 Hydrogen',
+        description: 'Thế hệ 4 mới nhất (11/2026), miễn phí, giảm >5x bịa đặt, viết sáng kiến sắc bén nhất',
+        isDefault: true,
+        isFree: true,
+        badge: 'Mới • Mặc định',
+        provider: 'gemini',
+    },
     'gemini-3.8-flash': {
         name: 'Gemini 3.8 Flash',
-        description: 'Mới nhất, tốc độ cao, chất lượng tốt (Khuyên dùng cho Gemini API)',
-        isDefault: true
-    },
-    'gemini-3.6-flash': {
-        name: 'Gemini 3.6 Flash',
-        description: 'Cân bằng hiệu năng và độ chính xác'
+        description: 'Dự phòng ưu tiên #2, miễn phí, chất lượng cao & rất ổn định cho văn bản dài',
+        isFree: true,
+        badge: 'Miễn phí',
+        provider: 'gemini',
     },
     'gemini-3.5-flash-lite': {
         name: 'Gemini 3.5 Flash-Lite',
-        description: 'Nhẹ, nhanh, tiết kiệm quota và chịu tải cao'
+        description: 'Nhanh nhất, miễn phí, chịu tải cực cao & quota rộng cho giờ cao điểm',
+        isFree: true,
+        badge: 'Siêu nhanh',
+        provider: 'gemini',
+    },
+    'gemini-3.6-flash': {
+        name: 'Gemini 3.6 Flash',
+        description: 'Cân bằng hiệu năng và độ chính xác, miễn phí, có hạn mức riêng biệt',
+        isFree: true,
+        badge: 'Miễn phí',
+        provider: 'gemini',
     },
     'gemini-3.1-flash-lite': {
         name: 'Gemini 3.1 Flash-Lite',
-        description: 'Ổn định, nhẹ và tiết kiệm chi phí'
+        description: 'Nhẹ, ổn định, miễn phí, tách riêng quota dự phòng',
+        isFree: true,
+        badge: 'Miễn phí',
+        provider: 'gemini',
     },
-    'gemini-flash-latest': {
-        name: 'Gemini Flash (latest)',
-        description: 'Alias luôn trỏ tới bản Flash ổn định mới nhất'
+    'gemini-3-flash-preview': {
+        name: 'Gemini 3 Flash (Preview)',
+        description: 'Tốc độ cao, có Free Tier (Gemini API) và hỗ trợ Agent Platform Express',
+        isDefault: true,
+        isFree: true,
+        badge: 'Miễn phí',
+        provider: 'both',
     },
+    // ---- Agent Platform API models ----
     'gemini-2.5-flash': {
         name: 'Gemini 2.5 Flash',
-        description: 'Thế hệ cũ; key mới có thể không gọi được'
+        description: 'Tương thích Agent Platform Express (lưu ý: từ 01/12/2026 Gemini API tự chuyển sang 3.5 Flash-Lite)',
+        provider: 'agent-platform',
     },
     'gemini-2.5-flash-lite': {
         name: 'Gemini 2.5 Flash-Lite',
-        description: 'Thế hệ cũ, nhanh và nhẹ'
+        description: 'Nhanh, nhẹ và ổn định (Agent Platform Express)',
+        provider: 'agent-platform',
     },
     'gemini-2.5-pro': {
         name: 'Gemini 2.5 Pro',
-        description: 'Thế hệ cũ, phân tích chuyên sâu'
-    }
+        description: 'Suy luận mạnh, xử lý tài liệu dài (Agent Platform Express)',
+        provider: 'agent-platform',
+    },
+    'gemini-3.1-pro-preview': {
+        name: 'Gemini 3.1 Pro Preview',
+        description: 'Mô hình Pro thế hệ 3 cho tác vụ phức tạp (Agent Platform Express)',
+        provider: 'agent-platform',
+    },
 };
+
+// Kiểm tra model có thuộc dòng Gemini 3.x hoặc 4.x không (cùng chuẩn thinkingLevel, không gửi temperature/topP/topK/thinkingBudget)
+export const isGemini3Or4 = (model: string): boolean => /^gemini-[34]/.test(model);
+
+export interface ModelConfig {
+    maxOutputTokens: number;
+    // Gemini 4.x / 3.x thinking
+    thinkingLevel?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH';
+    // Gemini 2.x thinking
+    thinkingBudget?: number;
+    // Sampling — chỉ cho Gemini 2.x (deprecated trên 3.x/4.x)
+    temperature?: number;
+    topK?: number;
+    topP?: number;
+}
+
+export const MODEL_CONFIG: Record<string, ModelConfig> = {
+    // ---- Gemini 4.x — KHÔNG gửi temperature/topP/topK/thinkingBudget ----
+    'gemini-4-hydrogen': {
+        maxOutputTokens: 65536,
+        thinkingLevel: 'MEDIUM',
+    },
+    // ---- Gemini 3.x — KHÔNG gửi temperature/topP/topK/thinkingBudget ----
+    'gemini-3.8-flash': {
+        maxOutputTokens: 65536,
+        thinkingLevel: 'MEDIUM',
+    },
+    'gemini-3.5-flash-lite': {
+        maxOutputTokens: 65536,
+    },
+    'gemini-3.6-flash': {
+        maxOutputTokens: 65536,
+        thinkingLevel: 'MEDIUM',
+    },
+    'gemini-3.1-flash-lite': {
+        maxOutputTokens: 65536,
+    },
+    'gemini-3-flash-preview': {
+        maxOutputTokens: 65536,
+        thinkingLevel: 'MEDIUM',
+    },
+    'gemini-3.1-pro-preview': {
+        maxOutputTokens: 65536,
+        thinkingLevel: 'MEDIUM',
+    },
+    // ---- Gemini 2.x — có thể gửi temperature ----
+    'gemini-2.5-flash': {
+        maxOutputTokens: 65536,
+        thinkingBudget: 2048,
+        temperature: 0.7,
+    },
+    'gemini-2.5-flash-lite': {
+        maxOutputTokens: 8192,
+        temperature: 0.5,
+    },
+    'gemini-2.5-pro': {
+        maxOutputTokens: 65536,
+        thinkingBudget: 4096,
+        temperature: 0.5,
+    },
+};
+
+// Helper: lấy config phù hợp, đảm bảo không gửi sampling params / thinkingBudget cho 3.x/4.x
+export const getModelConfigSafe = (model: string): ModelConfig => {
+    const cfg = MODEL_CONFIG[model] || MODEL_CONFIG[DEFAULT_GEMINI_MODEL];
+    if (isGemini3Or4(model)) {
+        const rest: ModelConfig = { maxOutputTokens: cfg.maxOutputTokens };
+        if (!model.includes('lite') && cfg.thinkingLevel) {
+            rest.thinkingLevel = cfg.thinkingLevel;
+        }
+        return rest;
+    }
+    return { ...cfg };
+};
+
 
 /**
  * Quy tắc trung thực số liệu & nguồn — chèn vào mọi prompt sinh nội dung.

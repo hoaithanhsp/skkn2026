@@ -8,20 +8,24 @@ import {
   DATA_INTEGRITY_RULE,
   AiProvider,
   GEMINI_MODEL_STORAGE_KEY,
-  LEGACY_GEMINI_MODEL_STORAGE_KEY,
+  LEGACY_GEMINI_MODEL_STORAGE_KEYS,
   getSelectableModels,
   getDefaultModel
 } from './constants';
 import {
   initializeGeminiChat,
+  updateApiKey,
   streamGenerate,
   getFriendlyErrorMessage,
   parseApiError,
   setOnFallbackNotice,
-  setOnActiveKeyChange,
+  setOnKeyChanged,
+  checkServerProxyAvailable,
+  getServerProxyStatus,
+  type ServerProxyStatus,
   PartialStreamError
 } from './services/geminiService';
-import { getKeyManager } from './services/apiKeyManager';
+import { apiKeyManager, getKeyManager } from './services/apiKeyManager';
 import { checkDataIntegrity } from './services/integrityCheck';
 import { computePageAllocation, formatPages, SectionKey } from './services/pageAllocation';
 import { hasValidAuthSession, saveAuthSession } from './services/auth';
@@ -191,17 +195,16 @@ const INITIAL_STATE: GenerationState = {
 const loadInitialAppConfig = () => {
   const provider = readStoredProvider();
 
-  // Xóa key lưu model cũ để nâng cấp model mặc định
-  localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-  localStorage.removeItem('selected_model');
+  // Xóa toàn bộ key lưu model cũ để tự động nâng cấp lên gemini-4-hydrogen (api.md v5.0)
+  LEGACY_GEMINI_MODEL_STORAGE_KEYS.forEach(k => localStorage.removeItem(k));
 
   const savedModel = localStorage.getItem(GEMINI_MODEL_STORAGE_KEY);
   const model = savedModel && getSelectableModels(provider).includes(savedModel) ? savedModel : getDefaultModel(provider);
   localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
 
-  // Key người dùng đã lưu hoặc key hệ thống (.env, chỉ giữ trong bộ nhớ)
-  const apiKey = getKeyManager(provider).getActiveKey() || '';
-  if (apiKey) initializeGeminiChat(apiKey, model, provider);
+  // Key người dùng đã lưu hoặc key hệ thống (.env, chỉ giữ trong RAM)
+  const apiKey = getKeyManager(provider).getActiveKey(model) || '';
+  initializeGeminiChat(apiKey, model, provider);
 
   // Phiên làm việc đã lưu (chỉ đề nghị khôi phục khi đã qua bước nhập form)
   let pendingSession: SessionData | null = null;
@@ -242,21 +245,58 @@ const App: React.FC = () => {
   const [sessionSavedAt, setSessionSavedAt] = useState<string | null>(null);
   const [sessionSaveError, setSessionSaveError] = useState<string | null>(null);
 
-  // API Key & Fallback Notice State
+  // API Key, Server Proxy & Fallback Notice State
   const [apiKey, setApiKey] = useState(initialConfig.apiKey);
-  const [showApiModal, setShowApiModal] = useState(!initialConfig.apiKey);
+  const [showApiModal, setShowApiModal] = useState(!initialConfig.apiKey && initialConfig.provider !== 'gemini');
   const [selectedModel, setSelectedModel] = useState(initialConfig.model);
   const [currentProvider, setCurrentProvider] = useState<AiProvider>(initialConfig.provider);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [serverProxy, setServerProxy] = useState<ServerProxyStatus>(() => getServerProxyStatus());
+  const [keyPoolTick, setKeyPoolTick] = useState(0);
+
+  // Ref luôn giữ API key mới nhất — tránh closure cũ khi xoay key / retry
+  const apiKeyRef = useRef(apiKey);
+  useEffect(() => { apiKeyRef.current = apiKey; }, [apiKey]);
+
+  const keyStats = useMemo(() => {
+    void keyPoolTick;
+    void apiKey;
+    void showApiModal;
+    return apiKeyManager.getKeyStats();
+  }, [keyPoolTick, apiKey, showApiModal]);
+
+  const hasAiAccess = Boolean(apiKey) || (currentProvider === 'gemini' && (keyStats.total > 0 || serverProxy.available));
 
   useEffect(() => {
     setOnFallbackNotice(setFallbackNotice);
-    setOnActiveKeyChange(setApiKey);
+    setOnKeyChanged((newKey) => {
+      apiKeyRef.current = newKey;
+      setApiKey(newKey);
+      setKeyPoolTick(t => t + 1);
+    });
     return () => {
       setOnFallbackNotice(null);
-      setOnActiveKeyChange(null);
+      setOnKeyChanged(null);
     };
   }, []);
+
+  // Kiểm tra Server Proxy bảo mật trên Vercel (/api/gemini) khi mở app
+  useEffect(() => {
+    let cancelled = false;
+    checkServerProxyAvailable().then((proxyInfo) => {
+      if (cancelled) return;
+      setServerProxy(proxyInfo);
+      if (
+        initialConfig.provider === 'gemini' &&
+        !apiKeyRef.current &&
+        apiKeyManager.getKeyStats().total === 0 &&
+        !proxyInfo.available
+      ) {
+        setShowApiModal(true);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [initialConfig.provider]);
 
   const [userInfo, setUserInfo] = useState<UserInfo>(() => ({
     topic: '',
@@ -442,22 +482,23 @@ const App: React.FC = () => {
     if (trimmedKey) {
       manager.useKey(trimmedKey);
     }
-    const activeKey = trimmedKey || manager.getActiveKey() || '';
-    if (!activeKey) return;
+    const activeKey = trimmedKey || manager.getActiveKey(model) || manager.getAllKeys()[0]?.key || '';
+    if (!activeKey && !(provider === 'gemini' && serverProxy.available)) return;
 
-    localStorage.removeItem(LEGACY_GEMINI_MODEL_STORAGE_KEY);
-    localStorage.removeItem('selected_model');
+    LEGACY_GEMINI_MODEL_STORAGE_KEYS.forEach(k => localStorage.removeItem(k));
     localStorage.removeItem('ai_provider');
     localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, model);
     localStorage.setItem('google_ai_provider', provider);
     localStorage.setItem('google_ai_provider_selection_source', 'manual');
 
+    apiKeyRef.current = activeKey;
     setApiKey(activeKey);
     setSelectedModel(model);
     setCurrentProvider(provider);
+    setFallbackNotice(null);
     setShowApiModal(false);
-    // Khởi tạo lại ngay để mọi tác vụ tiếp theo dùng đúng endpoint/key
-    initializeGeminiChat(activeKey, model, provider);
+    setKeyPoolTick(t => t + 1);
+    updateApiKey(activeKey, model, provider);
 
     if (state.error && !state.isStreaming) {
       setState(prev => ({ ...prev, error: null, failedStep: null }));
@@ -917,14 +958,14 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
     prompt: string,
     options: { useSearch: boolean; onSuccess: (text: string) => void }
   ) => {
-    if (!apiKey) {
+    if (!hasAiAccess) {
       setShowApiModal(true);
       return;
     }
     if (stateRef.current.isStreaming) return;
 
     const controller = createAbortController();
-    initializeGeminiChat(apiKey, selectedModel, currentProvider);
+    updateApiKey(apiKeyRef.current, selectedModel, currentProvider);
     setState(prev => ({ ...prev, isStreaming: true, error: null, activeStep: targetStep, streamingText: '', failedStep: null }));
 
     let text = '';
@@ -985,6 +1026,7 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
       });
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      setKeyPoolTick(t => t + 1);
     }
   };
 
@@ -1077,17 +1119,50 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
     }
   };
 
-  // Chạy lại đúng thao tác vừa lỗi
+  // Chạy lại đúng thao tác vừa lỗi (tự xoay key dự phòng hoặc reset cooldown, không mất dữ liệu đã viết)
   const retryLastAction = () => {
-    const manager = getKeyManager(currentProvider);
-    if (!manager.hasAvailableKeys()) {
-      manager.resetAllKeys();
-      const freshKey = manager.getActiveKey();
-      if (freshKey) {
-        setApiKey(freshKey);
-        initializeGeminiChat(freshKey, selectedModel, currentProvider);
+    const errorType = parseApiError({ message: stateRef.current.error || '' });
+    let keyToUse = apiKeyRef.current || apiKey;
+
+    if (currentProvider === 'gemini') {
+      const statsNow = apiKeyManager.getKeyStats();
+      const allKeysHardInvalid = statsNow.total > 0 && statsNow.error === statsNow.total;
+
+      if (statsNow.total === 0 && !serverProxy.available) {
+        setShowApiModal(true);
+        return;
+      }
+
+      if (allKeysHardInvalid && !serverProxy.available) {
+        setShowApiModal(true);
+        return;
+      }
+
+      // Thử xoay sang key khả dụng kế tiếp; nếu tất cả đang tạm nghỉ cooldown thì mở lại cooldown để thử lại
+      const rotation = apiKeyManager.rotateToNextKey('manual_retry');
+      if (rotation.success && rotation.newKey) {
+        keyToUse = rotation.newKey;
+      } else if (statsNow.total > 0) {
+        apiKeyManager.resetAllKeys();
+        const freshKey = apiKeyManager.getNextAvailableKey() || apiKeyManager.getActiveKey();
+        if (freshKey) keyToUse = freshKey;
+      }
+      setKeyPoolTick(t => t + 1);
+    } else if (errorType === 'INVALID_API_KEY' || errorType === 'PERMISSION_DENIED') {
+      setShowApiModal(true);
+      return;
+    } else {
+      const manager = getKeyManager(currentProvider);
+      if (!manager.hasAvailableKeys()) {
+        manager.resetAllKeys();
+        const freshKey = manager.getActiveKey();
+        if (freshKey) keyToUse = freshKey;
       }
     }
+
+    apiKeyRef.current = keyToUse;
+    setApiKey(keyToUse);
+    updateApiKey(keyToUse, selectedModel, currentProvider);
 
     const action = lastActionRef.current;
     setState(prev => ({ ...prev, error: null }));
@@ -1125,7 +1200,7 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
 
   // Nhập dàn ý thủ công (bỏ qua bước AI lập dàn ý)
   const handleManualOutlineSubmit = (content: string) => {
-    if (!apiKey) {
+    if (!hasAiAccess) {
       setShowApiModal(true);
       return;
     }
@@ -1188,14 +1263,14 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
 
   // Tạo phụ lục — prompt tự chứa nội dung sáng kiến
   const generateAppendix = async () => {
-    if (!apiKey) {
+    if (!hasAiAccess) {
       setShowApiModal(true);
       return;
     }
 
     try {
       setIsAppendixLoading(true);
-      initializeGeminiChat(apiKey, selectedModel, currentProvider);
+      updateApiKey(apiKeyRef.current, selectedModel, currentProvider);
 
       const appendixPrompt = `
 Dựa trên BẢN MÔ TẢ SÁNG KIẾN dưới đây, hãy tạo PHỤ LỤC bổ sung.
@@ -1234,6 +1309,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
     } finally {
       setFallbackNotice(null);
       setIsAppendixLoading(false);
+      setKeyPoolTick(t => t + 1);
     }
   };
 
@@ -1467,7 +1543,7 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
         isOpen={showApiModal}
         onSave={(key, model, provider) => handleSaveApiKey(key, model, provider)}
         onClose={() => setShowApiModal(false)}
-        isDismissible={!!apiKey}
+        isDismissible={hasAiAccess}
       />
 
       {/* Session Restore Modal */}
@@ -1529,10 +1605,20 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
       <button
         onClick={() => setShowApiModal(true)}
         className="fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-2.5 bg-white/95 backdrop-blur-md rounded-xl shadow-lg border border-blue-100 hover:bg-blue-50 hover:border-blue-200 hover:shadow-xl transition-all duration-200"
-        title="Cấu hình API Key"
+        title="Cấu hình Model & Kho nhiều API Key xoay vòng"
       >
         <Settings size={18} className="text-blue-600" />
-        <span className="text-blue-700 font-semibold text-sm hidden sm:inline">⚙️ Cài đặt API Key</span>
+        <span className="text-blue-700 font-semibold text-sm hidden sm:inline">Cài đặt API Key</span>
+        {currentProvider === 'gemini' && (keyStats.total > 0 || serverProxy.available) && (
+          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${keyStats.active > 0 || serverProxy.available
+            ? 'bg-emerald-100 text-emerald-700'
+            : 'bg-amber-100 text-amber-700'
+            }`}>
+            {keyStats.total > 0
+              ? `${keyStats.active}/${keyStats.total} key`
+              : `Server (${serverProxy.keyCount})`}
+          </span>
+        )}
       </button>
 
       {/* Sidebar (Desktop) */}
@@ -1564,8 +1650,11 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
 
         {state.error && (() => {
           const errorInfo = getFriendlyErrorMessage(state.error);
+          const soonestCdMs = currentProvider === 'gemini' ? apiKeyManager.getSoonestCooldownMs(selectedModel) : null;
+          const soonestCdSec = soonestCdMs && soonestCdMs > 0 ? Math.ceil(soonestCdMs / 1000) : 0;
+
           return (
-            <div className="bg-gradient-to-r from-red-50 to-orange-50 border border-red-200 rounded-xl p-5 mb-4 shadow-sm">
+            <div className="bg-gradient-to-r from-red-50 to-orange-50 border border-red-200 rounded-xl p-5 mb-4 shadow-sm overflow-y-auto max-h-[65vh]">
               <div className="flex items-start gap-3 mb-3">
                 <div className="flex-shrink-0 w-10 h-10 bg-red-100 rounded-full flex items-center justify-center">
                   <AlertTriangle className="w-5 h-5 text-red-600" />
@@ -1575,6 +1664,25 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                   <p className="text-red-700 text-sm mt-1">{errorInfo.message}</p>
                   {state.error.startsWith('[AI dừng giữa chừng') && (
                     <p className="text-red-600 text-xs mt-1">Phần đang viết bị dừng giữa chừng; bước này chưa được ghi nhận là hoàn tất.</p>
+                  )}
+                  {currentProvider === 'gemini' && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="px-2.5 py-1 rounded-full bg-white border border-red-200 text-gray-700 font-semibold">
+                        🔑 Kho key hiện tại: {keyStats.active}/{keyStats.total} sẵn sàng
+                        {keyStats.cooldown > 0 ? ` • ${keyStats.cooldown} tạm nghỉ` : ''}
+                        {keyStats.error > 0 ? ` • ${keyStats.error} lỗi` : ''}
+                      </span>
+                      {soonestCdSec > 0 && (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-semibold">
+                          ⏳ Key hồi phục sớm nhất sau ~{soonestCdSec >= 60 ? `${Math.ceil(soonestCdSec / 60)} phút` : `${soonestCdSec} giây`}
+                        </span>
+                      )}
+                      {serverProxy.available && (
+                        <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
+                          🛡️ Máy chủ dự phòng: {serverProxy.keyCount} key ẩn
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1591,6 +1699,17 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 </ul>
               </div>
 
+              {state.step > GenerationStep.INPUT_FORM && (
+                <div className="bg-gradient-to-r from-sky-50 to-emerald-50 rounded-lg p-4 mt-3 border border-sky-200">
+                  <p className="text-sm font-bold text-sky-900 mb-2">📋 Bạn có 3 lựa chọn (không mất dữ liệu đã viết):</p>
+                  <div className="space-y-1.5 text-sm text-gray-700">
+                    <p><span className="font-semibold text-sky-700">1. Bấm "🔑 Thêm / Quản lý nhiều API Key"</span> — Dán thêm 2–5 API key từ các Gmail khác nhau rồi bấm Lưu, sau đó bấm Thử lại.</p>
+                    <p><span className="font-semibold text-emerald-700">2. Bấm "🔄 Thử lại (đổi key / model)"</span> — App tự động xoay sang key hoặc model miễn phí khác (Gemini 4 Hydrogen, 3.8 Flash, 3.5 Flash-Lite...) và tiếp tục ngay.</p>
+                    <p><span className="font-semibold text-amber-700">3. Bấm "💾 Lưu phiên" ở thanh bên trái</span> rồi tắt app. Hôm sau mở lại, quota sẽ được reset và bạn tiếp tục đúng chỗ đã dừng.</p>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-2 mt-4">
                 <button
                   onClick={() => setState(prev => ({ ...prev, error: null }))}
@@ -1600,18 +1719,18 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                 </button>
                 <button
                   onClick={() => setShowApiModal(true)}
-                  className="px-4 py-2 bg-sky-600 text-white rounded-lg text-sm font-medium hover:bg-sky-700 transition-colors"
+                  className="px-4 py-2 bg-sky-600 text-white rounded-lg text-sm font-semibold hover:bg-sky-700 transition-colors"
                 >
-                  🔑 Đổi API Key
+                  🔑 Thêm / Quản lý nhiều API Key
                 </button>
                 {state.failedStep !== null && (
                   <button
                     onClick={retryLastAction}
                     disabled={state.isStreaming}
-                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 transition-colors flex items-center gap-2 disabled:opacity-50"
+                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold hover:bg-emerald-700 transition-colors flex items-center gap-2 disabled:opacity-50"
                   >
                     <RefreshCw size={16} />
-                    🔄 Thử lại {STEPS_INFO[state.failedStep as keyof typeof STEPS_INFO]?.label}
+                    🔄 Thử lại {STEPS_INFO[state.failedStep as keyof typeof STEPS_INFO]?.label} (đổi key / model)
                   </button>
                 )}
                 {state.failedStep === GenerationStep.OUTLINE && state.step === GenerationStep.INPUT_FORM && (
@@ -1622,6 +1741,14 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                     ← Quay lại form
                   </button>
                 )}
+                <a
+                  href="https://aistudio.google.com/api-keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 bg-gray-600 text-white rounded-lg text-sm font-medium hover:bg-gray-700 transition-colors"
+                >
+                  📖 Lấy API Key miễn phí
+                </a>
               </div>
             </div>
           );
@@ -1637,6 +1764,8 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
               isSubmitting={state.isStreaming}
               apiKey={apiKey}
               selectedModel={selectedModel}
+              provider={currentProvider}
+              hasServerProxy={serverProxy.available}
             />
           </div>
         ) : (

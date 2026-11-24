@@ -3,7 +3,7 @@ import { UserInfo, SKKNTemplate, TitleAnalysisResult } from '../types';
 import { Button } from './Button';
 import { InputWithHistory } from './InputWithHistory';
 import { saveFormToHistory } from '../services/inputHistory';
-import { HIGHER_ED_LEVELS, HIGHER_ED_GRADES } from '../constants';
+import { HIGHER_ED_LEVELS, HIGHER_ED_GRADES, type AiProvider } from '../constants';
 import { analyzeDocumentForSKKN, extractSKKNStructure, analyzeTitleSKKN, TEMPLATE_STRUCTURE_CHAR_LIMIT } from '../services/geminiService';
 import TitleAnalysisPanel from './TitleAnalysisPanel';
 import { BookOpen, School, GraduationCap, PenTool, MapPin, Calendar, Users, Cpu, Target, Monitor, FileUp, Sparkles, ClipboardPaste, Loader2, FileText, Search, X, CheckCircle, Save, Phone, Building2, User } from 'lucide-react';
@@ -22,6 +22,8 @@ interface Props {
   isSubmitting: boolean;
   apiKey?: string;  // Thêm API key để gọi AI phân tích
   selectedModel?: string;  // Model đang sử dụng
+  provider?: AiProvider;
+  hasServerProxy?: boolean;
 }
 
 interface InputGroupProps {
@@ -47,7 +49,18 @@ const InputGroup: React.FC<InputGroupProps> = ({ label, icon: Icon, required, ch
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 
-export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManualSubmit, isSubmitting, apiKey, selectedModel }) => {
+export const SKKNForm: React.FC<Props> = ({
+  userInfo,
+  onChange,
+  onSubmit,
+  onManualSubmit,
+  isSubmitting,
+  apiKey,
+  selectedModel,
+  provider = 'gemini',
+  hasServerProxy = false,
+}) => {
+  const canCallAi = Boolean(apiKey) || (provider === 'gemini' && hasServerProxy);
   const [mode, setMode] = useState<'ai' | 'manual'>('ai');
   const [manualContent, setManualContent] = useState('');
   const [isProcessingFile, setIsProcessingFile] = useState(false);
@@ -327,7 +340,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
       onChange('skknTemplate', extractedText);
       setTemplateFileName(file.name);
 
-      if (!apiKey) {
+      if (!canCallAi) {
         setTemplateNotice({ type: 'info', text: 'Chưa có API Key nên chưa trích xuất cấu trúc mục; AI sẽ đọc toàn văn mẫu khi lập dàn ý.' });
         return;
       }
@@ -336,7 +349,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
       setIsExtractingStructure(true);
       setFileProgress('Đang trích xuất cấu trúc mục từ mẫu...');
       try {
-        const sections = await extractSKKNStructure(apiKey, extractedText, selectedModel);
+        const sections = await extractSKKNStructure(apiKey || '', extractedText, selectedModel, provider);
         if (sections.length > 0) {
           const customTemplate: SKKNTemplate = {
             name: file.name,
@@ -385,17 +398,18 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
 
   // Hàm phân tích tài liệu tham khảo bằng AI
   const handleAnalyzeRefDocs = async () => {
-    if (!userInfo.referenceDocuments || !apiKey) {
-      alert('Vui lòng tải lên tài liệu và đảm bảo đã nhập API Key.');
+    if (!userInfo.referenceDocuments || !canCallAi) {
+      alert('Vui lòng tải lên tài liệu và đảm bảo đã cấu hình API Key.');
       return;
     }
     setIsAnalyzingRef(true);
     try {
       const result = await analyzeDocumentForSKKN(
-        apiKey,
+        apiKey || '',
         userInfo.referenceDocuments,
         'reference',
-        selectedModel
+        selectedModel,
+        provider
       );
       setRefAnalysisResult(result);
       setShowAnalysisModal('ref');
@@ -408,17 +422,18 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
 
   // Hàm phân tích mẫu SKKN bằng AI
   const handleAnalyzeTemplate = async () => {
-    if (!userInfo.skknTemplate || !apiKey) {
-      alert('Vui lòng tải lên mẫu SKKN và đảm bảo đã nhập API Key.');
+    if (!userInfo.skknTemplate || !canCallAi) {
+      alert('Vui lòng tải lên mẫu SKKN và đảm bảo đã cấu hình API Key.');
       return;
     }
     setIsAnalyzingTemplate(true);
     try {
       const result = await analyzeDocumentForSKKN(
-        apiKey,
+        apiKey || '',
         userInfo.skknTemplate,
         'template',
-        selectedModel
+        selectedModel,
+        provider
       );
       setTemplateAnalysisResult(result);
       setShowAnalysisModal('template');
@@ -435,18 +450,19 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
       alert('Vui lòng nhập tên đề tài trước khi phân tích.');
       return;
     }
-    if (!apiKey) {
+    if (!canCallAi) {
       alert('Vui lòng cấu hình API Key trước.');
       return;
     }
     setIsAnalyzingTitle(true);
     try {
       const result = await analyzeTitleSKKN(
-        apiKey,
+        apiKey || '',
         userInfo.topic,
         userInfo.subject,
         userInfo.level,
-        selectedModel
+        selectedModel,
+        provider
       );
       setTitleAnalysis(result);
     } catch (error: any) {
@@ -927,7 +943,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
                 {/* Nút Phân tích sơ bộ */}
                 <button
                   onClick={handleAnalyzeRefDocs}
-                  disabled={isAnalyzingRef || !apiKey}
+                  disabled={isAnalyzingRef || !canCallAi}
                   className="mt-3 w-full text-xs font-semibold text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 border border-emerald-200 transition-colors"
                 >
                   {isAnalyzingRef ? (
@@ -1039,7 +1055,7 @@ export const SKKNForm: React.FC<Props> = ({ userInfo, onChange, onSubmit, onManu
                 <button
                   type="button"
                   onClick={handleAnalyzeTemplate}
-                  disabled={isAnalyzingTemplate || !apiKey}
+                  disabled={isAnalyzingTemplate || !canCallAi}
                   className="w-full text-xs font-semibold text-indigo-700 bg-white px-3 py-2 rounded-lg hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 border border-indigo-200 transition-colors"
                 >
                   {isAnalyzingTemplate ? (
