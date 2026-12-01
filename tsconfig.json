@@ -29,6 +29,8 @@
     "noEmit": true
   },
   "exclude": [
-    "chinhvanban-main"
+    "chinhvanban-main",
+    "node_modules",
+    "dist"
   ]
 }

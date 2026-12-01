@@ -28,12 +28,12 @@ import {
 import { apiKeyManager, getKeyManager } from './services/apiKeyManager';
 import { checkDataIntegrity } from './services/integrityCheck';
 import { computePageAllocation, formatPages, SectionKey } from './services/pageAllocation';
-import { hasValidAuthSession, saveAuthSession } from './services/auth';
+import { skkn2026AuthService, AuthSnapshot } from './services/skkn2026AuthService';
 import { SKKNForm } from './components/SKKNForm';
 import { DocumentPreview } from './components/DocumentPreview';
 import { Button } from './components/Button';
 import { ApiKeyModal } from './components/ApiKeyModal';
-import { Download, ChevronRight, Wand2, FileText, CheckCircle, RefreshCw, Settings, AlertTriangle, Save, Trash2, XCircle, Loader2, ShieldAlert } from 'lucide-react';
+import { Download, ChevronRight, Wand2, FileText, CheckCircle, RefreshCw, Settings, AlertTriangle, Save, Trash2, XCircle, Loader2, ShieldAlert, LogOut, User } from 'lucide-react';
 
 import { LockScreen } from './components/LockScreen';
 
@@ -236,8 +236,14 @@ const readSavedReferenceDocuments = (): string => {
 const App: React.FC = () => {
   const [initialConfig] = useState(loadInitialAppConfig);
 
-  // Lock Screen State
-  const [isUnlocked, setIsUnlocked] = useState(hasValidAuthSession);
+  // Auth, License & Single-Session State (Firebase Google/Email + SePay QR + Legacy Accounts)
+  const [authSnap, setAuthSnap] = useState<AuthSnapshot>(() => skkn2026AuthService.getSnapshot());
+  const isUnlocked = authSnap.unlocked;
+  const checkingAuth = !authSnap.ready;
+
+  useEffect(() => {
+    return skkn2026AuthService.subscribe(setAuthSnap);
+  }, []);
 
   // Session Restore State
   const [showRestoreModal, setShowRestoreModal] = useState(!!initialConfig.pendingSession);
@@ -505,10 +511,9 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogin = (token: string) => {
-    saveAuthSession(token);
-    setIsUnlocked(true);
-  };
+  const handleLogout = useCallback(() => {
+    void skkn2026AuthService.signOut();
+  }, []);
 
   // ═══════════════════════════════════════════════════════════
   // PROMPT HELPERS
@@ -1533,8 +1538,17 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
     );
   };
 
+  if (checkingAuth) {
+    return (
+      <div className="h-screen w-screen bg-gradient-to-br from-sky-50 to-white flex flex-col items-center justify-center gap-3 text-sky-700">
+        <RefreshCw className="w-8 h-8 animate-spin" />
+        <p className="text-sm font-medium">Đang kiểm tra trạng thái đăng nhập...</p>
+      </div>
+    );
+  }
+
   if (!isUnlocked) {
-    return <LockScreen onLogin={handleLogin} />;
+    return <LockScreen auth={authSnap} />;
   }
 
   return (
@@ -1601,25 +1615,45 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
         </div>
       )}
 
-      {/* Header Button for Settings */}
-      <button
-        onClick={() => setShowApiModal(true)}
-        className="fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-2.5 bg-white/95 backdrop-blur-md rounded-xl shadow-lg border border-blue-100 hover:bg-blue-50 hover:border-blue-200 hover:shadow-xl transition-all duration-200"
-        title="Cấu hình Model & Kho nhiều API Key xoay vòng"
-      >
-        <Settings size={18} className="text-blue-600" />
-        <span className="text-blue-700 font-semibold text-sm hidden sm:inline">Cài đặt API Key</span>
-        {currentProvider === 'gemini' && (keyStats.total > 0 || serverProxy.available) && (
-          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${keyStats.active > 0 || serverProxy.available
-            ? 'bg-emerald-100 text-emerald-700'
-            : 'bg-amber-100 text-amber-700'
-            }`}>
-            {keyStats.total > 0
-              ? `${keyStats.active}/${keyStats.total} key`
-              : `Server (${serverProxy.keyCount})`}
+      {/* Header Buttons for Account & Settings */}
+      <div className="fixed top-4 right-4 z-50 flex items-center gap-2">
+        <div className="flex items-center gap-1.5 px-3 py-2 bg-white/95 backdrop-blur-md rounded-xl shadow-lg border border-sky-100">
+          <User size={15} className="text-sky-600 shrink-0" />
+          <span
+            className="text-xs font-medium text-gray-700 max-w-[130px] truncate hidden md:inline"
+            title={authSnap.displayLabel}
+          >
+            {authSnap.displayLabel || 'Tài khoản'}
           </span>
-        )}
-      </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-gray-600 hover:text-red-600 hover:bg-red-50 transition-colors"
+            title="Đăng xuất tài khoản"
+          >
+            <LogOut size={14} />
+            <span className="hidden xl:inline">Đăng xuất</span>
+          </button>
+        </div>
+        <button
+          onClick={() => setShowApiModal(true)}
+          className="flex items-center gap-2 px-4 py-2.5 bg-white/95 backdrop-blur-md rounded-xl shadow-lg border border-blue-100 hover:bg-blue-50 hover:border-blue-200 hover:shadow-xl transition-all duration-200"
+          title="Cấu hình Model & Kho nhiều API Key xoay vòng"
+        >
+          <Settings size={18} className="text-blue-600" />
+          <span className="text-blue-700 font-semibold text-sm hidden sm:inline">Cài đặt API Key</span>
+          {currentProvider === 'gemini' && (keyStats.total > 0 || serverProxy.available) && (
+            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${keyStats.active > 0 || serverProxy.available
+              ? 'bg-emerald-100 text-emerald-700'
+              : 'bg-amber-100 text-amber-700'
+              }`}>
+              {keyStats.total > 0
+                ? `${keyStats.active}/${keyStats.total} key`
+                : `Server (${serverProxy.keyCount})`}
+            </span>
+          )}
+        </button>
+      </div>
 
       {/* Sidebar (Desktop) */}
       <div className="hidden lg:block h-screen sticky top-0 z-20">
