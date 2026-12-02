@@ -18,6 +18,7 @@ import {
   streamGenerate,
   getFriendlyErrorMessage,
   parseApiError,
+  sanitizeErrorForDisplay,
   setOnFallbackNotice,
   setOnKeyChanged,
   checkServerProxyAvailable,
@@ -1035,11 +1036,11 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
     }
   };
 
-  // Lập dàn ý mới từ form
+  // Lập dàn ý mới từ form (không bật Google Search Grounding vì Free Tier giới hạn/chặn tool gây lỗi 400/403/429 trên mọi key)
   const startGeneration = async () => {
     lastActionRef.current = { kind: 'outline-new' };
     await runStep(GenerationStep.OUTLINE, buildOutlinePrompt(), {
-      useSearch: true,
+      useSearch: false,
       onSuccess: (text) => {
         setAppendixDocument('');
         setState(prev => ({
@@ -1085,7 +1086,7 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
   const generateSection = async (step: WrittenSectionStep) => {
     lastActionRef.current = { kind: 'section', step };
     await runStep(step, buildSectionPrompt(step, stateRef.current), {
-      useSearch: step === GenerationStep.PART_II,
+      useSearch: false,
       onSuccess: (text) => {
         setState(prev => ({
           ...prev,
@@ -1556,7 +1557,16 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
       <ApiKeyModal
         isOpen={showApiModal}
         onSave={(key, model, provider) => handleSaveApiKey(key, model, provider)}
-        onClose={() => setShowApiModal(false)}
+        onClose={() => {
+          if (currentProvider === 'gemini') {
+            const latestPoolKey = apiKeyManager.getActiveKey(selectedModel) || '';
+            apiKeyRef.current = latestPoolKey;
+            setApiKey(latestPoolKey);
+            updateApiKey(latestPoolKey, selectedModel, currentProvider);
+          }
+          setKeyPoolTick(t => t + 1);
+          setShowApiModal(false);
+        }}
         isDismissible={hasAiAccess}
       />
 
@@ -1699,6 +1709,14 @@ Format: Markdown chuẩn, bảng biểu dùng | | |
                   {state.error.startsWith('[AI dừng giữa chừng') && (
                     <p className="text-red-600 text-xs mt-1">Phần đang viết bị dừng giữa chừng; bước này chưa được ghi nhận là hoàn tất.</p>
                   )}
+                  <details className="mt-2">
+                    <summary className="text-xs text-red-600/80 hover:text-red-700 cursor-pointer select-none">
+                      Xem chi tiết lỗi kỹ thuật từ Google AI
+                    </summary>
+                    <pre className="mt-1.5 p-2.5 rounded-lg bg-white/80 border border-red-200 text-[11px] font-mono text-red-800 whitespace-pre-wrap break-words max-h-32 overflow-y-auto">
+                      {sanitizeErrorForDisplay(state.error)}
+                    </pre>
+                  </details>
                   {currentProvider === 'gemini' && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                       <span className="px-2.5 py-1 rounded-full bg-white border border-red-200 text-gray-700 font-semibold">

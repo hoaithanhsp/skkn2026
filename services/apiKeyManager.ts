@@ -597,9 +597,22 @@ class ApiKeyManager {
             keyInfo.status = 'error';
             console.log(`❌ Key ${this.maskKey(key)} không hợp lệ, đã đánh dấu lỗi`);
         } else if (errorType === 'PERMISSION_DENIED') {
-            keyInfo.status = 'cooldown';
-            keyInfo.cooldownUntil = Date.now() + RPD_COOLDOWN_MS;
-            console.log(`🚫 Key ${this.maskKey(key)} không có quyền truy cập, tạm nghỉ và chuyển key khác`);
+            if (model) {
+                // Chỉ tạm nghỉ cặp (key, model) này để vẫn thử được 5 model Free Tier còn lại!
+                if (!keyInfo.modelCooldowns) keyInfo.modelCooldowns = {};
+                keyInfo.modelCooldowns[model] = Date.now() + RPD_COOLDOWN_MS;
+                const now = Date.now();
+                const blockedModels = this.fallbackModels.filter(m => (keyInfo.modelCooldowns?.[m] || 0) > now);
+                if (blockedModels.length >= this.fallbackModels.length) {
+                    keyInfo.status = 'cooldown';
+                    keyInfo.cooldownUntil = Math.min(...blockedModels.map(m => keyInfo.modelCooldowns![m]));
+                }
+                console.log(`🚫 Key ${this.maskKey(key)} không có quyền với model ${model}; giữ hoạt động cho các model còn lại`);
+            } else {
+                keyInfo.status = 'cooldown';
+                keyInfo.cooldownUntil = Date.now() + RPD_COOLDOWN_MS;
+                console.log(`🚫 Key ${this.maskKey(key)} không có quyền truy cập, tạm nghỉ và chuyển key khác`);
+            }
         }
 
         this.saveToStorage();

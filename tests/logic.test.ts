@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { parseApiError, isFallbackableError, isKeyRelatedError, getOrderedModels } from '../services/geminiService';
+import { parseApiError, isFallbackableError, isKeyRelatedError, getOrderedModels, sanitizeErrorForDisplay } from '../services/geminiService';
 import { apiKeyManager, agentPlatformApiKeyManager } from '../services/apiKeyManager';
 import { normalizeGoogleAiApiKey, isValidGoogleAiApiKey } from '../services/googleAiApiKey';
 import { checkDataIntegrity } from '../services/integrityCheck';
@@ -144,10 +144,21 @@ test('Key cooldown (429) không được trả lại; lỗi 503 không khóa key
   ok(Object.keys(apiKeyManager.getActiveModelCooldowns(first)).includes('gemini-4-hydrogen'), 'thiếu model cooldown');
   apiKeyManager.resetAllKeys();
 
+  // PERMISSION_DENIED theo 1 model cụ thể không khóa key trên 5 model Free Tier còn lại!
+  apiKeyManager.markKeyError(first, 'PERMISSION_DENIED', 'gemini-4-hydrogen');
+  ok(!apiKeyManager.isKeyModelAvailable(first, 'gemini-4-hydrogen'), 'key phải tạm nghỉ trên gemini-4-hydrogen khi 403');
+  ok(apiKeyManager.isKeyModelAvailable(first, 'gemini-3.8-flash'), 'key phải vẫn thử được gemini-3.8-flash khi model khác 403');
+  apiKeyManager.resetAllKeys();
+
   const rotation = apiKeyManager.markKeyError(first, 'QUOTA_EXCEEDED');
   ok(rotation.success && rotation.newKey !== first, 'không xoay sang key khác');
   ok(apiKeyManager.getActiveKey() !== first, 'trả lại key đang cooldown');
   apiKeyManager.resetAllKeys();
+});
+test('sanitizeErrorForDisplay ẩn mọi chuỗi API key (AIza/AQ)', () => {
+  const sanitized = sanitizeErrorForDisplay('Failed with key AIzaSySecretKey1234567890 and AQ.SecretToken9876543210');
+  ok(!sanitized.includes('SecretKey1234567890') && !sanitized.includes('SecretToken9876543210'), sanitized);
+  ok(sanitized.includes('AIzaSy...7890') && sanitized.includes('AQ...3210'), sanitized);
 });
 test('addKeysBulk thêm nhiều key, bỏ trùng/lỗi và clearAllUserKeys giữ key env', () => {
   const bulk = apiKeyManager.addKeysBulk('GEMINI_API_KEY="AIzaSyBULK_KEY_00000000000001",\nAQ.BULK_KEY_00000000000002\ninvalid_key');
@@ -259,6 +270,16 @@ test('LaTeX trong prompt không bị escape hai lần', () => {
 });
 test('Không còn yêu cầu xuống dòng sau mỗi câu', () => {
   ok(!SECTION_III_1_PROMPT.includes('SAU MỖI CÂU: Xuống dòng'), 'còn quy tắc xuống dòng');
+});
+test('Không ép bật Google Search Grounding (useSearch: true) gây lỗi Free Tier', () => {
+  ok(!appSource.includes('useSearch: true'), 'App.tsx không nên ép useSearch: true');
+  ok(!appSource.includes('useSearch: step === GenerationStep.PART_II'), 'App.tsx không nên ép useSearch ở PART_II');
+});
+test('vercel.json CSP cho phép Firebase Auth, VietQR/SePay và Google AI', () => {
+  const vercelRaw = readFileSync(join(root, 'vercel.json'), 'utf8');
+  for (const domain of ['https://www.gstatic.com', 'https://img.vietqr.io', 'https://qr.sepay.vn', 'https://generativelanguage.googleapis.com', 'https://firestore.googleapis.com']) {
+    ok(vercelRaw.includes(domain), `CSP thiếu ${domain}`);
+  }
 });
 
 console.log('\n📌 Đăng nhập');

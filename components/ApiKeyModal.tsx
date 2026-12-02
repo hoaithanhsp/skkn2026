@@ -149,12 +149,12 @@ const ApiKeyModalContent: React.FC<ApiKeyModalProps> = ({ onSave, onClose, isDis
             setBulkFeedback({ ok: false, text: 'Hãy dán ít nhất 1 API key (AIzaSy... hoặc AQ...) vào ô phía trên.' });
             return;
         }
-        const hadAvailableBefore = apiKeyManager.hasAvailableKeys();
         const res = apiKeyManager.addKeysBulk(bulkKeyInput);
         setError('');
 
         if (res.added > 0) {
-            if (res.addedKeys[0] && !hadAvailableBefore) {
+            // Luôn ưu tiên key mới dán vào ngay lập tức để người dùng không bị kẹt ở key cũ
+            if (res.addedKeys[0]) {
                 apiKeyManager.setActiveKey(res.addedKeys[0]);
             }
             refreshPoolState();
@@ -306,6 +306,9 @@ const ApiKeyModalContent: React.FC<ApiKeyModalProps> = ({ onSave, onClose, isDis
         // Tab Gemini: nếu người dùng vừa dán key vào textarea mà chưa bấm "+ Thêm", tự động thêm luôn
         if (bulkKeyInput.trim()) {
             const bulkRes = apiKeyManager.addKeysBulk(bulkKeyInput);
+            if (bulkRes.addedKeys[0]) {
+                apiKeyManager.setActiveKey(bulkRes.addedKeys[0]);
+            }
             refreshPoolState();
             if (bulkRes.added === 0 && bulkRes.duplicates === 0 && apiKeyManager.getAllKeys().length === 0) {
                 setError('API Key vừa dán không đúng định dạng. Key Gemini bắt đầu bằng "AIzaSy..." hoặc "AQ...".');

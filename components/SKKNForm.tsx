@@ -5,6 +5,7 @@ import { InputWithHistory } from './InputWithHistory';
 import { saveFormToHistory } from '../services/inputHistory';
 import { HIGHER_ED_LEVELS, HIGHER_ED_GRADES, type AiProvider } from '../constants';
 import { analyzeDocumentForSKKN, extractSKKNStructure, analyzeTitleSKKN, TEMPLATE_STRUCTURE_CHAR_LIMIT } from '../services/geminiService';
+import { apiKeyManager } from '../services/apiKeyManager';
 import TitleAnalysisPanel from './TitleAnalysisPanel';
 import { BookOpen, School, GraduationCap, PenTool, MapPin, Calendar, Users, Cpu, Target, Monitor, FileUp, Sparkles, ClipboardPaste, Loader2, FileText, Search, X, CheckCircle, Save, Phone, Building2, User } from 'lucide-react';
 import * as mammoth from 'mammoth';
@@ -60,7 +61,7 @@ export const SKKNForm: React.FC<Props> = ({
   provider = 'gemini',
   hasServerProxy = false,
 }) => {
-  const canCallAi = Boolean(apiKey) || (provider === 'gemini' && hasServerProxy);
+  const canCallAi = Boolean(apiKey) || (provider === 'gemini' && (hasServerProxy || apiKeyManager.getKeyStats().total > 0));
   const [mode, setMode] = useState<'ai' | 'manual'>('ai');
   const [manualContent, setManualContent] = useState('');
   const [isProcessingFile, setIsProcessingFile] = useState(false);

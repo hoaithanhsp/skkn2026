@@ -451,8 +451,25 @@ const noThinkingModels = new Set<string>();
 const modelCacheKey = (model: string, provider: AiProvider) => `${provider}:${model}`;
 
 const isThinkingConfigError = (error: any): boolean => {
-  const msg = String(error?.message || '').toLowerCase();
-  return msg.includes('thinking');
+  let serialized = '';
+  try {
+    if (error && typeof error === 'object') serialized = JSON.stringify(error).toLowerCase();
+  } catch { /* circular */ }
+  const msg = `${String(error?.message || '').toLowerCase()} ${serialized}`;
+  return (
+    msg.includes('thinking') ||
+    msg.includes('thinking_config') ||
+    msg.includes('thinkingconfig') ||
+    msg.includes('thinking_level') ||
+    msg.includes('thinkinglevel')
+  );
+};
+
+// Ẩn mọi chuỗi giống API key (AIza... / AQ...) trước khi hiển thị chi tiết lỗi kỹ thuật ra UI
+export const sanitizeErrorForDisplay = (raw: string): string => {
+  return String(raw || '')
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z._-]{10,})\b/g, (m) => maskGoogleAiApiKey(m))
+    .slice(0, 600);
 };
 
 // ============================================================
@@ -974,11 +991,29 @@ export const streamGenerate = async (
             console.warn(`⚠️ [streamGenerate] ${model} (${maskGoogleAiApiKey(keyToUse)}) lỗi ${errorType}:`, error?.message || error);
 
             const cacheK = modelCacheKey(model, provider);
-            // 400 thinkingConfig → gửi lại đúng (key, model) không kèm thinkingConfig
-            if (errorType === 'INVALID_ARGUMENT' && isThinkingConfigError(error) && !retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
-              noThinkingModels.add(cacheK);
-              retriedWithoutThinking = true;
+            // Nếu đang bật Google Search Grounding (tools) mà gặp lỗi (400/403/429/5xx trên Free Tier) → tắt tools & thử lại ngay trên đúng (key, model)
+            if (
+              resolvedOptions.useSearch &&
+              errorType !== 'INVALID_API_KEY' &&
+              errorType !== 'NETWORK_ERROR' &&
+              errorType !== 'ABORTED'
+            ) {
+              console.warn(`⚠️ [streamGenerate] Tắt Google Search Grounding và thử lại ${model}...`);
+              resolvedOptions.useSearch = false;
               continue;
+            }
+
+            // 400 INVALID_ARGUMENT (thinkingConfig hoặc tham số model không hỗ trợ) → thử lại không kèm thinkingConfig trước, nếu vẫn 400 thì chuyển model dự phòng
+            if (errorType === 'INVALID_ARGUMENT') {
+              if (!retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
+                noThinkingModels.add(cacheK);
+                retriedWithoutThinking = true;
+                continue;
+              }
+              if (isThinkingConfigError(error) || mIdx < modelsToTry.length - 1) {
+                modelFailedByAvailability = true;
+                break;
+              }
             }
 
             // Lỗi do model/server (503/500/502/504/404/timeout hoặc 403 Agent Platform) → KHÔNG phạt key, chuyển model
@@ -1169,11 +1204,17 @@ const generateContentWithModelFallback = async ({
             console.warn(`⚠️ [${logLabel}] ${model} (${maskGoogleAiApiKey(keyToUse)}) lỗi ${errorType}:`, normalizedError?.message || normalizedError);
 
             const cacheK = modelCacheKey(model, provider);
-            // 400 thinkingConfig → thử lại đúng (key, model) không kèm thinkingConfig
-            if (errorType === 'INVALID_ARGUMENT' && isThinkingConfigError(normalizedError) && !retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
-              noThinkingModels.add(cacheK);
-              retriedWithoutThinking = true;
-              continue;
+            // 400 INVALID_ARGUMENT (thinkingConfig hoặc tham số model không hỗ trợ) → thử lại không kèm thinkingConfig, nếu vẫn 400 thì chuyển model
+            if (errorType === 'INVALID_ARGUMENT') {
+              if (!retriedWithoutThinking && !noThinkingModels.has(cacheK)) {
+                noThinkingModels.add(cacheK);
+                retriedWithoutThinking = true;
+                continue;
+              }
+              if (isThinkingConfigError(normalizedError) || mIdx < modelsToTry.length - 1) {
+                modelFailedByAvailability = true;
+                break;
+              }
             }
 
             // Lỗi do model/server → KHÔNG đánh dấu key, chuyển model tiếp theo
@@ -1205,7 +1246,16 @@ const generateContentWithModelFallback = async ({
               break; // Chuyển sang key tiếp theo trong keysForModel
             }
 
-            // Lỗi cứng (hoặc allowKeyRotation = false khi testApiKey gặp 401/403/429)
+            // Khi testApiKey (allowKeyRotation = false): nếu 1 model hết quota/không có quyền nhưng key hợp lệ → vẫn thử tiếp các model Free Tier khác trên ĐÚNG key này!
+            if (
+              !allowKeyRotation &&
+              (errorType === 'QUOTA_EXCEEDED' || errorType === 'RATE_LIMIT' || errorType === 'PERMISSION_DENIED') &&
+              mIdx < modelsToTry.length - 1
+            ) {
+              break;
+            }
+
+            // Lỗi cứng (INVALID_API_KEY, NETWORK_ERROR, v.v.)
             emitFallbackNotice(null, onFallback);
             throw normalizedError;
           } finally {
