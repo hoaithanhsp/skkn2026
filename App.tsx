@@ -987,12 +987,45 @@ Hãy VIẾT TIẾP ngay từ chỗ bị cắt ở trên. KHÔNG lặp lại nộ
       }
     };
 
-    try {
-      let result = await streamGenerate(prompt, onChunk, { signal: controller.signal, useSearch: options.useSearch });
+    const shouldAutoContinue = (currentText: string, finishReason?: string): boolean => {
+      const trimmed = currentText.trim();
+      if (!trimmed) return false;
+      const reason = (finishReason || '').toUpperCase();
+      if (reason === 'MAX_TOKENS' || reason === 'LENGTH') return true;
+      if (reason && reason !== 'STOP' && reason !== 'FINISH_REASON_UNSPECIFIED') return false;
+      const fences = trimmed.match(/```/g);
+      if (fences && fences.length % 2 === 1) return true;
+      const lastLine = trimmed.split(/\r?\n/).filter(l => l.trim().length > 0).pop()?.trim() || '';
+      if (/^\|[\s\-:|]+$/.test(lastLine)) return true;
+      if (lastLine.startsWith('|') && !lastLine.endsWith('|')) return true;
+      if (/[,;:(\[-–—]$/.test(lastLine)) return true;
+      if (!reason && trimmed.length >= 250 && !/[.!?…"”»)\]*]$/.test(lastLine)) return true;
+      return false;
+    };
 
-      // Tự viết tiếp khi output bị cắt do hết token (tối đa 2 lần)
-      for (let round = 0; round < 2 && result.finishReason === 'MAX_TOKENS'; round++) {
-        console.log('⚠️ Output bị cắt do giới hạn token, tự động viết tiếp...');
+    try {
+      let result: { text: string; finishReason?: string; model: string };
+      try {
+        result = await streamGenerate(prompt, onChunk, { signal: controller.signal, useSearch: options.useSearch });
+      } catch (streamErr: any) {
+        // Nếu bị ngắt giữa chừng (đứt mạng / không có finishReason) sau khi đã viết được đoạn đáng kể → thử tự nối tiếp 1 lượt trước khi báo lỗi
+        if (
+          streamErr instanceof PartialStreamError &&
+          !controller.signal.aborted &&
+          streamErr.partialText.trim().length >= 250
+        ) {
+          console.warn('⚠️ Luồng bị gián đoạn giữa chừng, tự động nối tiếp phần còn lại...');
+          text = streamErr.partialText;
+          setState(prev => ({ ...prev, streamingText: text }));
+          result = await streamGenerate(buildContinuationPrompt(prompt, text), onChunk, { signal: controller.signal, useSearch: false });
+        } else {
+          throw streamErr;
+        }
+      }
+
+      // Tự viết tiếp khi output bị cắt do hết token hoặc ngắt lửng câu/bảng (tối đa 2 lần)
+      for (let round = 0; round < 2 && shouldAutoContinue(text, result.finishReason); round++) {
+        console.log(`⚠️ Output bị cắt giữa chừng (finishReason=${result.finishReason || 'none'}), tự động viết tiếp lượt ${round + 1}/2...`);
         result = await streamGenerate(buildContinuationPrompt(prompt, text), onChunk, { signal: controller.signal, useSearch: false });
       }
 

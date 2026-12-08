@@ -787,8 +787,11 @@ const callServerProxyStream = async ({
             processLine(rawLine);
           }
         }
+        buffer += decoder.decode();
         if (buffer.trim()) {
-          processLine(buffer);
+          for (const rawLine of buffer.split(/\r?\n/)) {
+            processLine(rawLine);
+          }
         }
       } finally {
         try { reader.releaseLock(); } catch { /* ignore */ }
@@ -1112,7 +1115,14 @@ export const streamGenerate = async (
     // Nhịp chờ thông minh 1 lần nếu chỉ dính giới hạn RPM ngắn (<= 35 giây)
     const errType = parseApiError(firstError);
     if (provider === 'gemini' && (errType === 'RATE_LIMIT' || errType === 'QUOTA_EXCEEDED')) {
-      const soonestMs = apiKeyManager.getSoonestCooldownMs(getOrderedModels(currentSelectedModel, provider)[0] || FALLBACK_MODELS[0]);
+      const candidateModels = getOrderedModels(currentSelectedModel, provider);
+      let soonestMs: number | null = null;
+      for (const m of candidateModels) {
+        const cd = apiKeyManager.getSoonestCooldownMs(m);
+        if (cd !== null && cd > 0 && (soonestMs === null || cd < soonestMs)) {
+          soonestMs = cd;
+        }
+      }
       if (soonestMs !== null && soonestMs > 0 && soonestMs <= 35_000) {
         const waitSec = Math.ceil(soonestMs / 1000);
         emitFallbackNotice(`⏳ Hạn mức tốc độ (RPM) sẽ hồi phục sau ${waitSec}s — đang tự động chờ để tiếp tục...`);
